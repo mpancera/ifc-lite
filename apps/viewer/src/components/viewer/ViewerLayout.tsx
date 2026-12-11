@@ -34,6 +34,7 @@ import { ShieldAlert } from 'lucide-react';
 import { ExtensionDockHost } from '@/components/extensions/ExtensionDockHost';
 import { ExtensionKeyboardBindings } from '@/components/extensions/ExtensionKeyboardBindings';
 import { useModelUrlAutoload } from '@/hooks/useModelUrlAutoload';
+import { useIdsUrlAutoload } from '@/hooks/useIdsUrlAutoload';
 import { useProcessedModelAutoload } from '@/hooks/useProcessedModelAutoload';
 import { useArtifactDeepLink } from '@/hooks/useArtifactDeepLink';
 import { useViewerStore } from '@/store';
@@ -90,6 +91,7 @@ export function ViewerLayout() {
 
   // ?model=<URL> autoload (#5851, load errors shown) and ?panel=/artifact deep links (#6927).
   useModelUrlAutoload();
+  useIdsUrlAutoload();
   useProcessedModelAutoload(); // ?processed=<sha256>: a result the processing server already holds
   useArtifactDeepLink();
 
