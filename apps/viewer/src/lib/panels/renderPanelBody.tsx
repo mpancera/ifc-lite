@@ -32,17 +32,17 @@ const ClashPanel = lazyChunk(() => Promise.all([
   import('@/components/viewer/ClashPanel'),
   ensureMutationAuthoringRuntime(),
 ]).then(([module]) => ({ default: module.ClashPanel })));
-// Fork panels.
-import { GraphPanel } from '@/components/viewer/graph/GraphPanel';
-import { ExportProductsPanel } from '@/components/viewer/ExportProductsPanel';
-import { HeightsPanel } from '@/components/viewer/HeightsPanel';
-import { HousekeepingPanel } from '@/components/viewer/HousekeepingPanel';
-import { ProxyTriagePanel } from '@/components/viewer/ProxyTriagePanel';
-import { ClassTriagePanel } from '@/components/viewer/ClassTriagePanel';
-import { RoomTriagePanel } from '@/components/viewer/RoomTriagePanel';
-import { DoorNumbersPanel } from '@/components/viewer/DoorNumbersPanel';
-import { DetectorGroupsPanel } from '@/components/viewer/DetectorGroupsPanel';
-import { WiringPanel } from '@/components/viewer/WiringPanel';
+// Fork panels, loaded on first open so their code stays out of the startup chunks.
+const GraphPanel = lazyChunk(() => import('@/components/viewer/graph/GraphPanel').then((m) => ({ default: m.GraphPanel })));
+const ExportProductsPanel = lazyChunk(() => import('@/components/viewer/ExportProductsPanel').then((m) => ({ default: m.ExportProductsPanel })));
+const HeightsPanel = lazyChunk(() => import('@/components/viewer/HeightsPanel').then((m) => ({ default: m.HeightsPanel })));
+const HousekeepingPanel = lazyChunk(() => import('@/components/viewer/HousekeepingPanel').then((m) => ({ default: m.HousekeepingPanel })));
+const ProxyTriagePanel = lazyChunk(() => import('@/components/viewer/ProxyTriagePanel').then((m) => ({ default: m.ProxyTriagePanel })));
+const ClassTriagePanel = lazyChunk(() => import('@/components/viewer/ClassTriagePanel').then((m) => ({ default: m.ClassTriagePanel })));
+const RoomTriagePanel = lazyChunk(() => import('@/components/viewer/RoomTriagePanel').then((m) => ({ default: m.RoomTriagePanel })));
+const DoorNumbersPanel = lazyChunk(() => import('@/components/viewer/DoorNumbersPanel').then((m) => ({ default: m.DoorNumbersPanel })));
+const DetectorGroupsPanel = lazyChunk(() => import('@/components/viewer/DetectorGroupsPanel').then((m) => ({ default: m.DetectorGroupsPanel })));
+const WiringPanel = lazyChunk(() => import('@/components/viewer/WiringPanel').then((m) => ({ default: m.WiringPanel })));
 // Opened on demand; kept off the boot path (eager-bundle ratchet, #8341).
 const LoadReportPanel = lazyChunk(() => import('@/components/viewer/LoadReportPanel').then((m) => ({ default: m.LoadReportPanel })));
 const EnvironmentPanel = lazyChunk(() => import('@/components/viewer/EnvironmentPanel').then((m) => ({ default: m.EnvironmentPanel })));
@@ -233,16 +233,16 @@ function panelBody(id: WorkspacePanelId, onClose: () => void): ReactNode {
     case 'lists': return <DeferredPanel id="lists" onClose={onClose} load={loadListPanel} />;
     case 'collab': return <DeferredPanel id="collab" onClose={onClose} load={loadRoomPanel} />;
     case 'zones': return <DeferredPanel id="zones" onClose={onClose} load={loadZonesPanel} />;
-    case 'planProducts': return <ExportProductsPanel onClose={onClose} />;
-    case 'heights': return <HeightsPanel onClose={onClose} />;
-    case 'graph': return <GraphPanel onClose={onClose} />;
-    case 'housekeeping': return <HousekeepingPanel onClose={onClose} />;
-    case 'proxyTriage': return <ProxyTriagePanel onClose={onClose} />;
-    case 'classTriage': return <ClassTriagePanel onClose={onClose} />;
-    case 'roomTriage': return <RoomTriagePanel onClose={onClose} />;
-    case 'doorNumbers': return <DoorNumbersPanel onClose={onClose} />;
-    case 'detectorGroups': return <DetectorGroupsPanel onClose={onClose} />;
-    case 'wiring': return <WiringPanel onClose={onClose} />;
+    case 'planProducts': return <Suspense key="planProducts" fallback={null}><ExportProductsPanel onClose={onClose} /></Suspense>;
+    case 'heights': return <Suspense key="heights" fallback={null}><HeightsPanel onClose={onClose} /></Suspense>;
+    case 'graph': return <Suspense key="graph" fallback={null}><GraphPanel onClose={onClose} /></Suspense>;
+    case 'housekeeping': return <Suspense key="housekeeping" fallback={null}><HousekeepingPanel onClose={onClose} /></Suspense>;
+    case 'proxyTriage': return <Suspense key="proxyTriage" fallback={null}><ProxyTriagePanel onClose={onClose} /></Suspense>;
+    case 'classTriage': return <Suspense key="classTriage" fallback={null}><ClassTriagePanel onClose={onClose} /></Suspense>;
+    case 'roomTriage': return <Suspense key="roomTriage" fallback={null}><RoomTriagePanel onClose={onClose} /></Suspense>;
+    case 'doorNumbers': return <Suspense key="doorNumbers" fallback={null}><DoorNumbersPanel onClose={onClose} /></Suspense>;
+    case 'detectorGroups': return <Suspense key="detectorGroups" fallback={null}><DetectorGroupsPanel onClose={onClose} /></Suspense>;
+    case 'wiring': return <Suspense key="wiring" fallback={null}><WiringPanel onClose={onClose} /></Suspense>;
     case 'loadReport': return <LoadReportPanelBody onClose={onClose} />;
     case 'changes': return <DeferredPanel id="changes" onClose={onClose} load={loadChangesPanel} />;
     case 'layers': return <LayersPanelBody onClose={onClose} />;

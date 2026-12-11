@@ -33,7 +33,6 @@ import { VisibilityChips } from '@/components/viewport-ui/hud/VisibilityChips';
 import { ToolOverlays } from './ToolOverlays';
 // Fork: overlay autosave, the 2D plan view mode and the space graph overlay.
 import { OverlayAutosaveMount } from './OverlayAutosaveMount';
-import { PlanView } from './PlanView';
 import { useSpaceGraphOverlay } from '@/hooks/useSpaceGraphOverlay';
 import { buildSpaceKindIndex, spaceKindIndexFor } from '@/store/spaceKind';
 import { resolveEntityPredefinedType } from '@ifc-lite/rules';
@@ -102,6 +101,8 @@ const ScanDetectionOverlay = lazyChunk(() => import('./useScanDetectionOverlay')
     return { default: () => null };
   }));
 
+// Fork: the plan view pulls drawing code that must stay out of the startup chunks.
+const PlanView = lazyChunk(() => import('./PlanView').then(({ PlanView }) => ({ default: PlanView })));
 const BCFOverlay = lazyChunk(() => import('./bcf/BCFOverlay').then(({ BCFOverlay }) => ({ default: BCFOverlay })));
 const CesiumOverlay = lazyChunk(() => import('./CesiumOverlay').then(({ CesiumOverlay }) => ({ default: CesiumOverlay })));
 
@@ -120,6 +121,7 @@ function ViewportContainerLive() {
   useSpaceGraphOverlay();
   // Scan-to-BIM detections under review (#6894): a lazy host, mounted only while a run exists.
   const scanRunActive = useViewerStore((s) => s.scanDetectionRun !== null);
+  const planViewMode = useViewerStore((s) => s.viewMode);
 
   const { loadFile, loading, clearAllModels, loadFilesSequentially, addModel } = useIfc();
   // Resolves a source provider's display title for toasts; null outside the
@@ -821,11 +823,15 @@ function ViewportContainerLive() {
 
       {/* Fork: plan mode covers the 3D viewport rather than replacing it, so
           the scene stays loaded and switching back is instant. */}
-      <PlanView
-        mergedGeometry={mergedGeometryResult}
-        computedIsolatedIds={computedIsolatedIds}
-        modelIdToIndex={modelIdToIndex}
-      />
+      {planViewMode === '2d' && (
+        <Suspense fallback={null}>
+          <PlanView
+            mergedGeometry={mergedGeometryResult}
+            computedIsolatedIds={computedIsolatedIds}
+            modelIdToIndex={modelIdToIndex}
+          />
+        </Suspense>
+      )}
       {/* ONE scene-overlay kernel per viewport (#5486, #5511, #5512, was
           two roots until `ToolOverlays` (#5502) consolidated here). */}
       <SceneOverlayRoot>
