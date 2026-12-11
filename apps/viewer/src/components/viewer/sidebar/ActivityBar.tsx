@@ -44,6 +44,7 @@ import { useViewerStore } from '@/store';
 import { resetLayout } from '@/store/layoutReset';
 import { useTranslation } from '@/i18n';
 import { usePanelControls } from '@/hooks/usePanelControls';
+import { CURATED_RAIL_ENABLED } from '@/lib/ui-look';
 import { CURATED_RAIL_IDS, WORKSPACE_PANELS, getPanelDef, panelGroupDefinition, panelModelGateMode, type WorkspacePanelId } from '@/lib/panels/registry';
 import { isDefaultSidebarOrder } from '@/lib/panels/layout-migration';
 import { useRailPanelIds } from '@/hooks/useRailPanelIds';
@@ -164,7 +165,8 @@ export function ActivityBar() {
         anchors: [tourRailAnchor, primaryId && rendered.has(primaryId) ? primaryId : null],
         rendered,
         waits: viewerEmpty ? needsModel : null,
-        curated: isDefaultRail ? CURATED_RAIL_SET : null,
+        // Fork: the classic rail fills by height and overflows into Panels.
+        curated: isDefaultRail && CURATED_RAIL_ENABLED ? CURATED_RAIL_SET : null,
       })),
     [customizing, entries, isDefaultRail, listHeight, primaryId, rendered, tourRailAnchor, viewerEmpty],
   );
