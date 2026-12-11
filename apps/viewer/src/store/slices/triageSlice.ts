@@ -38,12 +38,14 @@ export interface TriageSlice {
   proxyTriagePanelVisible: boolean;
   classTriagePanelVisible: boolean;
   roomTriagePanelVisible: boolean;
+  brandschutzPanelVisible: boolean;
   doorNumbersPanelVisible: boolean;
   detectorGroupsPanelVisible: boolean;
   wiringPanelVisible: boolean;
   setProxyTriagePanelVisible: (visible: boolean) => void;
   setClassTriagePanelVisible: (visible: boolean) => void;
   setRoomTriagePanelVisible: (visible: boolean) => void;
+  setBrandschutzPanelVisible: (visible: boolean) => void;
   setDoorNumbersPanelVisible: (visible: boolean) => void;
   setDetectorGroupsPanelVisible: (visible: boolean) => void;
   setWiringPanelVisible: (visible: boolean) => void;
@@ -66,12 +68,14 @@ export const createTriageSlice: StateCreator<ViewerState, [], [], TriageSlice> =
   proxyTriagePanelVisible: false,
   classTriagePanelVisible: false,
   roomTriagePanelVisible: false,
+  brandschutzPanelVisible: false,
   doorNumbersPanelVisible: false,
   detectorGroupsPanelVisible: false,
   wiringPanelVisible: false,
   setProxyTriagePanelVisible: (proxyTriagePanelVisible) => set({ proxyTriagePanelVisible }),
   setClassTriagePanelVisible: (classTriagePanelVisible) => set({ classTriagePanelVisible }),
   setRoomTriagePanelVisible: (roomTriagePanelVisible) => set({ roomTriagePanelVisible }),
+  setBrandschutzPanelVisible: (brandschutzPanelVisible) => set({ brandschutzPanelVisible }),
   setDoorNumbersPanelVisible: (doorNumbersPanelVisible) => set({ doorNumbersPanelVisible }),
   setDetectorGroupsPanelVisible: (detectorGroupsPanelVisible) => set({ detectorGroupsPanelVisible }),
   setWiringPanelVisible: (wiringPanelVisible) => set({ wiringPanelVisible }),

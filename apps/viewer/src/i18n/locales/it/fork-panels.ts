@@ -11,6 +11,7 @@ export const forkPanelsIt = {
   "forkPanels.proxyTriage": "Pulisci proxy",
   "forkPanels.classTriage": "Pulisci classi",
   "forkPanels.roomTriage": "Pulisci locali",
+  "forkPanels.brandschutz": "Protezione antincendio",
   "forkPanels.doorNumbers": "Numeri delle porte",
   "forkPanels.exports": "Prodotti di esportazione",
   "forkPanels.wiring": "Cablaggio",

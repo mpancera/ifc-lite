@@ -28,10 +28,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { DISCIPLINE_TABS as ALL_DISCIPLINE_TABS, type DisciplineItem } from './definitions';
-import { SHOW_FORK_CHROME } from '@/lib/brand';
-
-const DISCIPLINE_TABS = SHOW_FORK_CHROME ? ALL_DISCIPLINE_TABS : [];
+import { VISIBLE_DISCIPLINE_TABS as DISCIPLINE_TABS, type DisciplineItem } from './definitions';
+// A branded build (VITE_BRAND) shows its own registers instead of the fork's (`definitions.ts`).
 import { DisciplineItemButton, type DisciplineItemState } from './DisciplineItemButton';
 
 function MenuRow({ item, state }: { item: DisciplineItem; state: DisciplineItemState }) {

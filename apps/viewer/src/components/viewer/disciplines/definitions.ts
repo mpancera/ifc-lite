@@ -68,6 +68,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { AddElement, DemoFlows, IsometricView, TopView } from '@/icons';
+import { BRAND, SHOW_FORK_CHROME } from '@/lib/brand';
 import type { RibbonTabId, ViewerState } from '@/store';
 import type { WorkspacePanelId } from '@/lib/panels/registry';
 import { DISCIPLINE_ROLES, EDITOR_ROLE_ID, type DisciplineSystem } from '@/lib/roles/disciplineRoles';
@@ -165,6 +166,17 @@ const COMPARTMENTS: DisciplineItem = {
   ribbonLabel: 'Compart\u00ADments',
   tooltip: 'Location zones als Abschnitte mit eigenem Körper — Brandabschnitte, Sicherheitszonen — zeichnen und Bauteile darin klassifizieren (IfcSpatialZone)',
   icon: Box,
+  needsModel: true,
+};
+
+const BRANDSCHUTZ: DisciplineItem = {
+  id: 'brandschutz',
+  kind: 'panel',
+  panel: 'brandschutz',
+  label: 'Brandabschnitte',
+  ribbonLabel: 'Brand\u00ADabschnitte',
+  tooltip: 'Brandabschnitte und Fluchtwege als IfcSpatialZone (FIRESAFETY) anlegen, Räume zuordnen und die Anforderungen erfassen',
+  icon: Flame,
   needsModel: true,
 };
 
@@ -479,7 +491,7 @@ export const DISCIPLINE_TABS: readonly DisciplineTab[] = [
     groups: [
       roleGroup('fire'),
       { label: 'Devices', items: [ADD_ELEMENT, PRODUCT_LIBRARY] },
-      { label: 'Compartments', items: [COMPARTMENTS] },
+      { label: 'Compartments', items: [BRANDSCHUTZ, COMPARTMENTS] },
       {
         label: 'Escape',
         items: [
@@ -559,7 +571,24 @@ export const DISCIPLINE_TABS: readonly DisciplineTab[] = [
   },
 ];
 
+/**
+ * The registers the IG BIM & Brandschutz build (VITE_BRAND=igbimbs) shows:
+ * only its own fire-safety model, on the `fire` tab, under its own name.
+ */
+const IGBIMBS_TABS: readonly DisciplineTab[] = [
+  {
+    id: 'fire',
+    label: 'Brandschutz',
+    intro: 'Fachmodell Brandschutz der IG BIM & Brandschutz: Brandabschnitte, Fluchtwege und ihre Anforderungen.',
+    groups: [{ label: 'Fachmodell', items: [BRANDSCHUTZ] }],
+  },
+];
+
+/** What the toolbars render: the fork's registers, a brand's own, or none. */
+export const VISIBLE_DISCIPLINE_TABS: readonly DisciplineTab[] =
+  BRAND === 'igbimbs' ? IGBIMBS_TABS : SHOW_FORK_CHROME ? DISCIPLINE_TABS : [];
+
 /** The tab with this id, or `null` for a base tab. */
 export function disciplineTab(id: RibbonTabId): DisciplineTab | null {
-  return DISCIPLINE_TABS.find((tab) => tab.id === id) ?? null;
+  return VISIBLE_DISCIPLINE_TABS.find((tab) => tab.id === id) ?? DISCIPLINE_TABS.find((tab) => tab.id === id) ?? null;
 }

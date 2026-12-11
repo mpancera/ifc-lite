@@ -68,6 +68,7 @@ function setDockedVisible(id: AnalysisPanelId, visible: boolean): void {
     case 'housekeeping': s.setHousekeepingPanelVisible(visible); break;
     case 'proxyTriage': s.setProxyTriagePanelVisible(visible); break;
     case 'roomTriage': s.setRoomTriagePanelVisible(visible); break;
+    case 'brandschutz': s.setBrandschutzPanelVisible(visible); break;
     case 'doorNumbers': s.setDoorNumbersPanelVisible(visible); break;
     case 'detectorGroups': s.setDetectorGroupsPanelVisible(visible); break;
     case 'wiring': s.setWiringPanelVisible(visible); break;

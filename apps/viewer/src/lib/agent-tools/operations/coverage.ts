@@ -36,7 +36,7 @@ function control(control: string, operations: readonly string[], classification:
 /** Fork panels and the audit family each one is listed under (`coverage-audit.ts`). */
 const FORK_PANEL_AUDITS = [
   ['planProducts', 'core'], ['heights', 'authoring'], ['graph', 'analytics'], ['housekeeping', 'coordination'],
-  ['proxyTriage', 'authoring'], ['classTriage', 'authoring'], ['roomTriage', 'authoring'], ['doorNumbers', 'authoring'],
+  ['proxyTriage', 'authoring'], ['classTriage', 'authoring'], ['roomTriage', 'authoring'], ['brandschutz', 'authoring'], ['doorNumbers', 'authoring'],
   ['detectorGroups', 'authoring'], ['wiring', 'authoring'],
 ] as const;
 

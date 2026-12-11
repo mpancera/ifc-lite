@@ -31,6 +31,7 @@ export const PANEL_FEATURE: Readonly<Record<Exclude<WorkspacePanelId, 'hierarchy
   proxyTriage: 'edit.model',
   classTriage: 'edit.model',
   roomTriage: 'edit.model',
+  brandschutz: 'edit.model',
   doorNumbers: 'edit.model',
   detectorGroups: 'edit.model',
   wiring: 'edit.model',
