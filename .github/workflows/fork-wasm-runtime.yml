@@ -1,0 +1,69 @@
+# Fork (mpancera/ifc-lite): build the WASM runtime for Cloudflare Pages.
+#
+# Cloudflare cannot build it in time (see scripts/fork-wasm-release.mjs), so
+# this workflow builds it once per set of Rust sources and attaches it to a
+# prerelease tagged `wasm-<key>`. The Cloudflare build (fetch-prebuilt-wasm.mjs
+# with CF_PAGES=1) downloads it from there, waiting while this run is busy.
+name: Fork WASM runtime
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: fork-wasm-runtime-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  runtime:
+    if: github.repository == 'mpancera/ifc-lite'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runtime key
+        id: key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          key="$(node scripts/fork-wasm-release.mjs key)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          if gh release view "wasm-$key" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release wasm-$key exists; nothing to build."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup WASM toolchain
+        if: steps.key.outputs.exists != 'true'
+        uses: ./.github/actions/setup-wasm-build
+        with:
+          cache-prefix: fork-wasm-runtime
+          shared-key: fork
+          save-if: 'true'
+
+      - name: Build the runtime
+        if: steps.key.outputs.exists != 'true'
+        run: bash scripts/build-wasm.sh
+
+      - name: Publish the runtime
+        if: steps.key.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.key.outputs.key }}
+        run: |
+          set -euo pipefail
+          node scripts/fork-wasm-release.mjs pack wasm-runtime.tar.gz
+          gh release create "wasm-$KEY" wasm-runtime.tar.gz \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "WASM runtime $KEY" \
+            --notes "WASM runtime built from $GITHUB_SHA for Cloudflare Pages (scripts/fork-wasm-release.mjs). Not a product release." \
+            || gh release view "wasm-$KEY" --repo "$GITHUB_REPOSITORY" >/dev/null  # another branch won the race

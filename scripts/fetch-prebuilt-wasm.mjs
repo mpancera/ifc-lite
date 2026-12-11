@@ -35,6 +35,14 @@ const wasmOut = join(rootDir, 'packages/wasm/pkg');
 const wasmFile = join(wasmOut, 'ifc-lite_bg.wasm');
 
 const force = process.argv.includes('--force');
+
+// Fork (mpancera/ifc-lite): on Cloudflare Pages the npm package can lag this
+// checkout and a source build exceeds the build time limit, so install the
+// runtime the fork-wasm-runtime workflow built for these sources instead.
+if (process.env.CF_PAGES === '1') {
+  execSync('node scripts/fork-wasm-release.mjs fetch', { cwd: rootDir, stdio: 'inherit' });
+  process.exit(0);
+}
 const committedDts = join(wasmOut, 'ifc-lite.d.ts');
 // Independent payloads (diff, rhino, geoparquet) beside the engine, each declared by its
 // package export and installed only when this checkout's package declares it.
