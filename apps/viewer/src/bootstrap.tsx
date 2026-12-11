@@ -42,6 +42,9 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { useViewerStore } from './store';
 import './index.css';
+// Fork: the classic look, an override layer over upstream's brand theme.
+import './styles/classic-look.css';
+import { applyUiLook } from './lib/ui-look';
 import 'maplibre-gl/dist/maplibre-gl.css';
 // Discover contributed `i18n/locales/<tag>.ts` catalogues; `startLocales` activates the
 // negotiated one at mount (Settings choice, host locale, browser languages; English default).
@@ -180,6 +183,7 @@ export function prepareViewer(): void {
 
 /** Mounts the viewer into `container`. Call once, from the app entry. */
 export function mountViewer(container: HTMLElement, options: ViewerBootstrapOptions = {}): ViewerHandle {
+  applyUiLook();
   prepareViewer();
   // The feature set and analytics, then the locale, before anything renders.
   const config = applyRuntimeConfig(options.config);
