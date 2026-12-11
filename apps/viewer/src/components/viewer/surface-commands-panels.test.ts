@@ -20,7 +20,7 @@ const PANEL_IDS = [
   'panel:appearance', 'panel:collab', 'panel:extensions',
   // Fork panels.
   'panel:planProducts', 'panel:heights', 'panel:graph', 'panel:housekeeping', 'panel:proxyTriage',
-  'panel:classTriage', 'panel:roomTriage', 'panel:doorNumbers', 'panel:detectorGroups', 'panel:wiring',
+  'panel:classTriage', 'panel:roomTriage', 'panel:brandschutz', 'panel:doorNumbers', 'panel:detectorGroups', 'panel:wiring',
 ] as const;
 
 function params(): CommandPaletteBuildParams {

@@ -11,6 +11,7 @@ export const forkPanelsFr = {
   "forkPanels.proxyTriage": "Nettoyer les proxys",
   "forkPanels.classTriage": "Nettoyer les classes",
   "forkPanels.roomTriage": "Nettoyer les pièces",
+  "forkPanels.brandschutz": "Protection incendie",
   "forkPanels.doorNumbers": "Numéros de portes",
   "forkPanels.exports": "Produits d’export",
   "forkPanels.wiring": "Câblage",

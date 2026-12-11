@@ -9,7 +9,7 @@ export type AuditFamily = 'core' | 'authoring' | 'clash' | 'analytics' | 'appear
 export const panelControlAudits: Readonly<Record<WorkspacePanelId, readonly AuditFamily[]>> = {
   // Fork panels.
   planProducts: ['core'], heights: ['authoring'], graph: ['analytics'], housekeeping: ['coordination'],
-  proxyTriage: ['authoring'], classTriage: ['authoring'], roomTriage: ['authoring'], doorNumbers: ['authoring'],
+  proxyTriage: ['authoring'], classTriage: ['authoring'], roomTriage: ['authoring'], brandschutz: ['authoring'], doorNumbers: ['authoring'],
   detectorGroups: ['authoring'], wiring: ['authoring'],
   hierarchy: ['core'], properties: ['core', 'authoring', 'coordination'], layers: ['coordination'], zones: ['authoring'],
   model: ['authoring'], placement: ['authoring'], changes: ['authoring', 'core'], changeSets: ['authoring'],

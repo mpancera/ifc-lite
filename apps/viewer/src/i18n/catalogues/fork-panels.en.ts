@@ -10,6 +10,7 @@ export const forkPanelsEn = {
   'forkPanels.proxyTriage': 'Clean proxies',
   'forkPanels.classTriage': 'Clean classes',
   'forkPanels.roomTriage': 'Clean rooms',
+  'forkPanels.brandschutz': 'Fire safety',
   'forkPanels.doorNumbers': 'Door numbers',
   'forkPanels.exports': 'Export products',
   'forkPanels.wiring': 'Wiring',

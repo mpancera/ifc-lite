@@ -81,6 +81,7 @@ export const UNSUPPORTED_PANELS: Partial<Record<WorkspacePanelId, TranslationKey
   proxyTriage: 'forkPanels.assistantBoundary',
   classTriage: 'forkPanels.assistantBoundary',
   roomTriage: 'forkPanels.assistantBoundary',
+  brandschutz: 'forkPanels.assistantBoundary',
   doorNumbers: 'forkPanels.assistantBoundary',
   detectorGroups: 'forkPanels.assistantBoundary',
   wiring: 'forkPanels.assistantBoundary',

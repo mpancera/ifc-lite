@@ -34,6 +34,7 @@ import { HousekeepingPanel } from '@/components/viewer/HousekeepingPanel';
 import { ProxyTriagePanel } from '@/components/viewer/ProxyTriagePanel';
 import { ClassTriagePanel } from '@/components/viewer/ClassTriagePanel';
 import { RoomTriagePanel } from '@/components/viewer/RoomTriagePanel';
+import { BrandschutzPanel } from '@/components/viewer/brandschutz/BrandschutzPanel';
 import { DoorNumbersPanel } from '@/components/viewer/DoorNumbersPanel';
 import { DetectorGroupsPanel } from '@/components/viewer/DetectorGroupsPanel';
 import { WiringPanel } from '@/components/viewer/WiringPanel';
@@ -215,6 +216,7 @@ function panelBody(id: WorkspacePanelId, onClose: () => void): ReactNode {
     case 'proxyTriage': return <ProxyTriagePanel onClose={onClose} />;
     case 'classTriage': return <ClassTriagePanel onClose={onClose} />;
     case 'roomTriage': return <RoomTriagePanel onClose={onClose} />;
+    case 'brandschutz': return <BrandschutzPanel onClose={onClose} />;
     case 'doorNumbers': return <DoorNumbersPanel onClose={onClose} />;
     case 'detectorGroups': return <DetectorGroupsPanel onClose={onClose} />;
     case 'wiring': return <WiringPanel onClose={onClose} />;

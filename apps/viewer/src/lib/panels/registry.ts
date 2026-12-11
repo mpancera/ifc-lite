@@ -20,7 +20,7 @@
 // lucide only, never `@/icons`: the store imports this module, so it sits in
 // the viewer-embed bundle too, which has no unplugin-icons resolver for the
 // `~icons/viewer/*` virtual modules (#6315 broke that build).
-import { BarChart3, Blocks, Bot, Box, Boxes, Cable, ClipboardList, DoorClosed, DoorOpen, PackageCheck, Radio, CalendarRange, ChartLine, ClipboardCheck, ClipboardPen, Cloud, Coins, Crosshair, DraftingCompass, FileText, FileWarning, GitBranch, GitCompareArrows, History, Info, Link2, Layers as LayersIcon, ListChecks, ListTree, MessageSquare, Move3d, MoveVertical, Network, Paintbrush, Palette, PencilRuler, Presentation, Puzzle, Ruler, Scan, Sun, Table2, Terminal, type LucideIcon, Users, Workflow } from 'lucide-react';
+import { BarChart3, Blocks, Bot, Box, Boxes, Cable, ClipboardList, DoorClosed, DoorOpen, Flame, PackageCheck, Radio, CalendarRange, ChartLine, ClipboardCheck, ClipboardPen, Cloud, Coins, Crosshair, DraftingCompass, FileText, FileWarning, GitBranch, GitCompareArrows, History, Info, Link2, Layers as LayersIcon, ListChecks, ListTree, MessageSquare, Move3d, MoveVertical, Network, Paintbrush, Palette, PencilRuler, Presentation, Puzzle, Ruler, Scan, Sun, Table2, Terminal, type LucideIcon, Users, Workflow } from 'lucide-react';
 import type { TranslationKey } from '@/i18n';
 
 /** Every panel reachable from the unified sidebar rail. `properties` is the
@@ -72,6 +72,7 @@ export type WorkspacePanelId =
   | 'proxyTriage'
   | 'classTriage'
   | 'roomTriage'
+  | 'brandschutz'
   | 'doorNumbers'
   | 'detectorGroups'
   | 'wiring';
@@ -239,6 +240,7 @@ export const WORKSPACE_PANELS: readonly WorkspacePanelDef[] = [
   { id: 'proxyTriage', titleKey: 'forkPanels.proxyTriage', Icon: Boxes, group: 'author', region: 'side' },
   { id: 'classTriage', titleKey: 'forkPanels.classTriage', Icon: Blocks, group: 'author', region: 'side' },
   { id: 'roomTriage', titleKey: 'forkPanels.roomTriage', Icon: DoorOpen, group: 'author', region: 'side' },
+  { id: 'brandschutz', titleKey: 'forkPanels.brandschutz', Icon: Flame, group: 'author', region: 'side' },
   { id: 'doorNumbers', titleKey: 'forkPanels.doorNumbers', Icon: DoorClosed, group: 'author', region: 'side' },
   // Deliverables: what this project gets issued as.
   { id: 'planProducts', titleKey: 'forkPanels.exports', Icon: PackageCheck, group: 'site', region: 'side', prefersWide: true },

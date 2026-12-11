@@ -8,7 +8,7 @@ import {
   FileCode2, FileSpreadsheet, FileText, FileWarning, GitBranch, GitCompareArrows,
   History, Layout, Layers, Link2, ListChecks, MessageSquare, Palette, PencilLine, PencilRuler, Puzzle,
   Ruler, Scan, Sparkles, TreeDeciduous, Users, Workflow,
-  Blocks, Boxes, Cable, ClipboardList, DoorClosed, DoorOpen, PackageCheck, Radio,
+  Blocks, Boxes, Cable, ClipboardList, DoorClosed, DoorOpen, Flame, PackageCheck, Radio,
 } from 'lucide-react';
 import type { TranslationKey } from '@/i18n';
 import type { WorkspacePanelId } from '@/lib/panels/registry';
@@ -174,6 +174,7 @@ export const PANEL_SURFACE_COMMANDS = [
   forkPanelCommand('proxyTriage', 'proxy triage building element proxy classify', Boxes),
   forkPanelCommand('classTriage', 'class triage generic classes reclassify ifc class', Blocks),
   forkPanelCommand('roomTriage', 'rooms clean number name area räume', DoorOpen),
+  forkPanelCommand('brandschutz', 'brandschutz brandabschnitt fire compartment zone fluchtweg', Flame),
   forkPanelCommand('doorNumbers', 'door numbers numbering türnummern', DoorClosed),
   forkPanelCommand('detectorGroups', 'detector groups circuits fire alarm meldergruppen', Radio),
   forkPanelCommand('wiring', 'wiring cable circuit loop verkabelung', Cable),

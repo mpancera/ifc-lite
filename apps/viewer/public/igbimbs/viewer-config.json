@@ -10,7 +10,9 @@
       "check.validation",
       "check.bcf",
       "data.zones",
-      "data.lists"
+      "data.lists",
+      "edit.model",
+      "export.files"
     ]
   }
 }

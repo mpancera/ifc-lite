@@ -24,6 +24,7 @@ export const SIDEBAR_PANEL_FLAGS: ReadonlyArray<readonly [keyof ViewerState, Wor
   ['proxyTriagePanelVisible', 'proxyTriage'],
   ['classTriagePanelVisible', 'classTriage'],
   ['roomTriagePanelVisible', 'roomTriage'],
+  ['brandschutzPanelVisible', 'brandschutz'],
   ['doorNumbersPanelVisible', 'doorNumbers'],
   ['detectorGroupsPanelVisible', 'detectorGroups'],
   ['wiringPanelVisible', 'wiring'],
