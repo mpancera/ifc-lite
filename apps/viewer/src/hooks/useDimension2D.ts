@@ -23,12 +23,12 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useChanged } from '@/hooks/useChanged';
 import type React from 'react';
-import type { Drawing2D, DrawingSheet } from '@ifc-lite/drawing-2d';
+import type { Drawing2D } from '@ifc-lite/drawing-2d';
 import { useViewerStore } from '@/store';
 import { resolveEntityRef } from '@/store/resolveEntityRef';
-import { resolveSheetTransform } from '@/lib/drawing/sheet-transform';
-import type { CachedSheetTransform } from '@/lib/drawing/sheet-geometry-key';
+import { useSheetPlacement, type SheetPlacementSource } from '@/hooks/useSheetPlacement';
 import type { SectionAxis } from '@/hooks/pdfSectionLayout';
 import { shapeKeyPoints } from '@/lib/drafting-core/curves';
 import type { SnapMode } from '@/lib/drafting-core/types';
@@ -56,7 +56,7 @@ export interface UseDimension2DParams {
   displayScale: number;
   showHiddenLines: boolean;
   unitDisplayOverrides: Record<string, string>;
-  sheet?: { sheet: DrawingSheet; isPinned: boolean; cached: CachedSheetTransform | null };
+  sheet?: SheetPlacementSource;
 }
 
 export interface DimensionHover {
@@ -78,10 +78,7 @@ export function dimensionElementRef(source: DrawingSnapSource | undefined): Dime
 
 function useMapping(p: UseDimension2DParams): DrawingViewMapping {
   const { drawing, viewTransform, axis, sheet } = p;
-  const placement = useMemo(() => (drawing && sheet ? resolveSheetTransform({
-    sheet: sheet.sheet, axis, isPinned: sheet.isPinned, cached: sheet.cached,
-    drawingBounds: { minX: drawing.bounds.min.x, minY: drawing.bounds.min.y, maxX: drawing.bounds.max.x, maxY: drawing.bounds.max.y },
-  }).transform : null), [drawing, axis, sheet?.sheet, sheet?.isPinned, sheet?.cached]);
+  const placement = useSheetPlacement(drawing, axis, sheet);
   return useMemo(() => drawingViewMapping(viewTransform, axis, placement),
     [viewTransform.x, viewTransform.y, viewTransform.scale, axis, placement]);
 }
@@ -116,14 +113,11 @@ export function useDimension2D(p: UseDimension2DParams) {
   const clip = useMemo(() => (viewport ? sheetViewportScreenRect(viewport, { x: vx, y: vy, scale: vs }) : null), [viewport, vx, vy, vs]);
 
   // Leaving the tool (Esc, another tool) drops the preview and pending references.
-  useEffect(() => {
-    if (toolActive) return;
-    setCursor(null); setSnap(null); setMarkers([]);
-  }, [toolActive]);
+  if (useChanged([toolActive]) && !toolActive) { setCursor(null); setSnap(null); setMarkers([]); }
   useEffect(() => { if (points.length === 0) refs.current = []; }, [points.length]);
   // A new or regenerated drawing: the snapped cursor, snap glyph, key-point markers and hover note (its
   // "Other cut" verdict) belong to the old geometry and cut; hover otherwise updates only on pointer moves.
-  useEffect(() => { setCursor(null); setSnap(null); setMarkers([]); setHover(null); }, [drawing]);
+  if (useChanged([drawing])) { setCursor(null); setSnap(null); setMarkers([]); setHover(null); }
   // Points placed on one cut cannot be completed on another: a cut change drops them.
   const planeKey = JSON.stringify(dimensionPlaneStamp(drawnPlane) ?? null);
   const lastPlaneKey = useRef(planeKey);
@@ -325,6 +319,7 @@ export function useDimension2D(p: UseDimension2DParams) {
     handleMouseMove,
     handleMouseLeave,
     scene,
+    layout,
     hover: liveHover,
     snapMode: toolActive ? snap?.mode ?? null : null,
     step: points.length,

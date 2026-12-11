@@ -24,6 +24,8 @@ struct Case {
     refuses: bool,
     #[serde(default)]
     merge: bool,
+    #[serde(default, rename = "fullExportOmitsOrphan")]
+    full_export_omits_orphan: bool,
 }
 
 fn cases() -> Vec<Case> {
@@ -42,12 +44,12 @@ fn source(schema: &str, line: &str) -> String {
 }
 
 /// Run one entity line through the real exporter, as `ifc-lite export` does.
-fn convert(c: &Case) -> Result<String, String> {
+fn convert(c: &Case) -> Result<Option<String>, String> {
     let src = source(&c.from, &c.line);
     let out = export_step_json(src.as_bytes(), Some(c.to.clone()), None, "").map_err(|e| e.to_string())?;
-    let line = out.lines().find(|l| l.starts_with('#')).unwrap_or_else(|| panic!("no entity line:\n{out}"));
+    let line = out.lines().find(|l| l.starts_with('#'));
     // Rust keeps a spaced source's `#5 =` prefix, TS writes `#5=`: cosmetic.
-    Ok(line.replacen("#5 =", "#5=", 1))
+    Ok(line.map(|s| s.replacen("#5 =", "#5=", 1)))
 }
 
 #[test]
@@ -72,8 +74,9 @@ fn merging_models_keeps_distinct_proxy_global_ids_11322() {
 #[test]
 fn native_ifc4_proxies_unify_by_global_id_11322() {
     let guid = "0YvctVUKr0kugbFTf53O9L";
-    let first = source("IFC4", &format!("#5=IFCPROXY('{guid}',$,'First',$,$,$,$,.NOTDEFINED.,$);"));
-    let second = source("IFC4", &format!("#5=IFCPROXY('{guid}',$,'Second',$,$,$,$,.NOTDEFINED.,$);"));
+    // One proxy, repeated: a repeat whose content differs is kept apart (#12648).
+    let first = source("IFC4", &format!("#5=IFCPROXY('{guid}',$,'Proxy',$,$,$,$,.NOTDEFINED.,$);"));
+    let second = first.clone();
     let models = [("First", &first), ("Second", &second)].map(|(id, content)| MergedModel {
         content: content.as_bytes(), id: id.into(), included: None,
     });
@@ -82,7 +85,7 @@ fn native_ifc4_proxies_unify_by_global_id_11322() {
         let (merged, _) = export_merged_models(&models, &options);
         let proxies: Vec<_> = merged.lines().filter(|line| line.contains("=IFCPROXY(")).collect();
         assert_eq!(proxies.len(), 1, "{schema}: {merged}");
-        assert!(proxies[0].contains(&format!("'{guid}'")) && proxies[0].contains("'First'"), "{schema}: {merged}");
+        assert!(proxies[0].contains(&format!("'{guid}'")) && proxies[0].contains("'Proxy'"), "{schema}: {merged}");
     }
 }
 
@@ -183,7 +186,9 @@ fn every_case_agrees_with_the_shared_fixture_7742() {
         let got = convert(c);
         let ok = match (&got, c.refuses) {
             (Err(_), true) => true,
-            (Ok(line), false) => Some(line) == c.expect.as_ref(),
+            // The line converter leaves date carriers for the full writer to resolve (#11199).
+            (Ok(None), false) => c.full_export_omits_orphan,
+            (Ok(Some(line)), false) => !c.full_export_omits_orphan && Some(line) == c.expect.as_ref(),
             _ => false,
         };
         if !ok {

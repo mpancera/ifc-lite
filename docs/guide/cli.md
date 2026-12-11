@@ -80,6 +80,13 @@ Available on every command:
 | `--debug` | Verbose plus stack traces on error |
 | `--log-level <level>` | `error`, `warn`, `info`, or `debug` (explicit level wins over the shorthands) |
 
+`--out` is per command (see each command's usage line). Wherever a command
+takes it, a missing path, a path that is really the next flag (`--out --type
+IfcWall`) and a second `--out` are refused with exit 1 before anything is
+written.
+
+`--out=walls.csv` is the same as `--out walls.csv`.
+
 ### Models in OCI registries
 
 Commands that read an IFC model (all but `view` and the IFCX `layer`/`ref`
@@ -191,6 +198,7 @@ Supports property filters (`--where`), missing-property checks (`--missing`), he
 | `--palette <name>` | Heatmap palette: `blue-red`, `green-red`, `rainbow` |
 | `--isolate` | Hide non-matching entities |
 | `--flyto` | Fly camera to results |
+| `--name <label>` | Label for the single rule built from the flags (default: type plus check) |
 | `--rules <file>` | Batch rules from JSON |
 | `--json` | Machine-readable output |
 | `--out <file>` | Write match results as JSON to a file instead of stdout |
@@ -268,6 +276,15 @@ ifc-lite info model.ifc --json
 ### `stats` - Model KPIs
 
 Auto-calculated building metrics and a model health check in one command.
+Areas are in m2 and volumes in m3, in the text and in `--json` alike, whatever
+units the file is written in: a quantity with its own `Unit` is converted by
+that unit, any other by its owning project's area, volume or length unit. When
+a total converts non-SI quantities, the text output states the source unit(s)
+and `--json` records them in `quantities.sourceUnits` (and `materials[].sourceUnits`).
+Distinct quantity members read by the totals whose own `Unit` cannot be read
+have no known scale, so they are left out of the totals rather than summed as if
+they were SI, and the Validation block counts them (`validation.unresolvedQuantityUnits`
+in `--json`).
 
 ```bash
 ifc-lite stats model.ifc
@@ -327,7 +344,7 @@ ifc-lite query model.ifc --type IfcWall --limit 10 --offset 20
 | Flag | Description |
 |------|-------------|
 | `--type <T>` | Filter by IFC type (comma-separated) |
-| `--where <filter>` | Property filter: `PsetName.PropName=Value` |
+| `--where <filter>` | Property filter: `PsetName.PropName=Value`; a value defined on the element's type counts, the element's own value winning |
 | `--select <selector>` | IfcOpenShell-style selector (classes union with `--type`; properties AND with `--where`) |
 | `--storey <name>` | Filter to elements in a storey |
 | `--props` | Include property sets in output |
@@ -370,11 +387,11 @@ ifc-lite props model.ifc --id 42
 Returns a complete JSON object with:
 
 - `attributes` — IFC schema attributes (Name, Description, ObjectType, etc.)
-- `properties` — All IfcPropertySet data
-- `quantities` — All IfcElementQuantity data
+- `properties` — All IfcPropertySet data, with the values the entity's type supplies (the entity's own value wins)
+- `quantities` — All IfcElementQuantity data, merged with the type's the same way
 - `classifications` — Classification references
 - `materials` — Material assignments (layers, profiles, constituents)
-- `typeProperties` — Properties from the entity's type object
+- `typeProperties` — Property and quantity sets of the entity's type object, as defined on the type
 - `relationships` — Voids, fills, groups, connections
 
 ---
@@ -410,6 +427,10 @@ ifc-lite export model.ifc --format usd --out model.usda
 # in the model's EPSG CRS when its IfcMapConversion resolves (whole model)
 ifc-lite export model.ifc --format cityjson --out model.city.json
 
+# GeoParquet 1.1: one row per entity with its plan footprint (WKB), in map coordinates
+# when the model's IfcMapConversion resolves to an EPSG CRS (whole model, requires --out)
+ifc-lite export model.ifc --format geoparquet --out footprints.parquet
+
 # Limit results
 ifc-lite export model.ifc --format csv --type IfcWall --limit 50
 
@@ -421,23 +442,28 @@ ifc-lite export model.ifc --format csv --out walls.csv
 
 | Flag | Description |
 |------|-------------|
-| `--format <fmt>` | `csv`, `json`, `ifc`, `obj`, `gltf`, `glb`, `jsonld`, `step`, `ifcx`, `usd`, `3dm`, `hbjson`, `dfjson`, `cityjson`, or `cityjsonseq` |
+| `--format <fmt>` | `csv`, `json`, `ifc`, `obj`, `gltf`, `glb`, `jsonld`, `step`, `ifcx`, `usd`, `3dm`, `hbjson`, `dfjson`, `cityjson`, `cityjsonseq`, or `geoparquet` |
 | `--type <T>` | Filter entities by type |
 | `--where <filter>` | Property filter: `PsetName.PropName=Value` |
 | `--storey <name>` | Filter to elements in a storey |
 | `--columns <cols>` | Comma-separated columns (supports `PsetName.PropName`) |
-| `--separator <sep>` | CSV separator (default: `,`) |
+| `--separator <sep>` | CSV separator: one character (default: `,`); `\t` for tab |
 | `--schema <ver>` | IFC schema for STEP export (`IFC2X3`, `IFC4`, `IFC4X3`) |
 | `--name <str>` | Model name for geometry exports |
 | `--limit <N>` | Limit result count |
 | `--diagnostics` | Print a geometry summary after mesh-based exports |
+| `--profile` | `obj`/`gltf`/`glb`/`jsonld`/`ifcx`/`usd`/`step`: print WASM init and export wall time to stderr |
 | `--scale <step>` | `cityjson`/`cityjsonseq`: vertex grid in output units (default `0.001`, millimetres) |
 | `--blocks-only` | `cityjson`/`cityjsonseq`: buildings as LoD0/LoD1 only; rooms and elements keep their attributes but no geometry |
 | `--name-by-global-id` | `gltf`/`glb`: make each element one node named by its `GlobalId`, with its mesh parts as children |
 | `--out <file>` | Write to file instead of stdout |
 
 The CityJSON mapping, LoD claims and georeferencing rules are in the
-[exporting guide](exporting.md#cityjson-export).
+[exporting guide](exporting.md#cityjson-export); the GeoParquet columns and CRS
+handling in [GeoParquet footprints](exporting.md#geoparquet-footprints-native-export).
+The GeoParquet export prints the CRS (or a warning when the model is not
+georeferenced) on stderr and writes it as PROJJSON in the file's
+`geo.columns.Footprint.crs`, or `null` with a warning when it has no definition for it.
 
 #### Rhino export options
 
@@ -653,6 +679,9 @@ ifc-lite lod model.ifc --level 1 --out model.glb --meta model.lod1.json
 ifc-lite lod model.ifc --level 1 --out model.glb --json
 ```
 
+With `--level 0` and no `--out`, `--json` prints just the LOD0 document on stdout;
+the summary is printed only when `--out` names where the document went.
+
 `LOD0` produces JSON with:
 - world-space bounding boxes
 - transforms
@@ -765,6 +794,16 @@ ifc-lite bcf list topics.bcf
 # Add a comment to a BCF file
 ifc-lite bcf add-comment --file topics.bcf --text "Fixed in revision 3" --out updated.bcf
 ```
+
+| Flag | Description |
+|------|-------------|
+| `--title <t>` | Topic title (`create`, required) |
+| `--description <t>` | Topic description (`create`) |
+| `--author <email>` | Author of the topic or comment (default `cli@ifc-lite.com`) |
+| `--file <file.bcf>` | BCF file to add the comment to (`add-comment`, required) |
+| `--text <t>` | Comment text (`add-comment`, required) |
+| `--topic <guid>` | Topic to comment on (`add-comment`; default: the first topic) |
+| `--out <file.bcf>` | Output BCF file (required for `create` and `add-comment`) |
 
 ---
 
@@ -889,6 +928,8 @@ echo '{"Start":[0,0,0],"End":[10,0,0],"Height":3,"Thickness":0.2}' \
 | `--depth <N>` | Element depth |
 | `--thickness <N>` | Element thickness |
 | `--name <str>` | Element name |
+| `--description`, `--object-type`, `--tag`, `--long-name`, `--predefined-type`, `--operation-type`, `--partitioning-type`, `--proxy-type` | IFC text attributes (`Description`, `ObjectType`, `Tag`, ...), where the element type has them |
+| `--length`, `--radius`, `--diameter`, `--wall-thickness`, `--slope`, `--rise`, `--overhang`, `--direction`, `--xdim`, `--ydim`, profile flags (`--overall-width`, `--overall-depth`, `--web-thickness`, `--flange-thickness`, `--flange-width`, `--fillet-radius`), stair flags (`--number-of-risers`, `--riser-height`, `--tread-length`) | Numeric shape parameters for the types that use them |
 | `--project <str>` | Project name |
 | `--storey <str>` | Storey name |
 | `--elevation <N>` | Storey elevation |
@@ -897,7 +938,10 @@ echo '{"Start":[0,0,0],"End":[10,0,0],"Height":3,"Thickness":0.2}' \
 | `--material <json>` | Add material (JSON) |
 | `--color <r,g,b>` | Set color (0-1 per channel) |
 | `--from-json` | Read parameters from stdin JSON |
-| `--out <file>` | Output IFC file (required) |
+| `--wall-id <expressId>` | Host wall for `wall-door` / `wall-window` (required for those two). Each `create` call builds a new model with one element, so no wall with that ID exists yet and these two types currently fail with `Unknown wallId`. Use the SDK (`addIfcWall`, then `addIfcWallDoor` / `addIfcWallWindow` on the same `IfcCreator`) for hosted doors and windows. |
+| `--is-rectangular` | Rectangular instead of circular section (`pile`) |
+| `--out <file>` | Output IFC file (required unless `--viewer` is given) |
+| `--viewer <port>` | Stream the created geometry to a running viewer (`ifc-lite view`) |
 | `--json` | Output creation stats as JSON |
 
 ---
@@ -1085,7 +1129,15 @@ Convert an IFC file between schema versions.
 ifc-lite convert model.ifc --schema IFC4 --out model-ifc4.ifc
 ifc-lite convert old-model.ifc --schema IFC4X3 --out modern.ifc
 ifc-lite convert model.ifc --schema IFC2X3 --out legacy.ifc --json
+ifc-lite convert model.ifc --schema IFC5 --out model.ifcx
+ifc-lite convert model.ifcx --schema IFC4 --out restored.ifc
 ```
+
+Selecting the loaded STEP schema saves the original STEP bytes, including the source header, when the source has a standard STEP terminator within the tail check (otherwise it falls back to the regular writer). Unfiltered `export --format ifc` preserves those bytes under the same conditions when the schema stays the same.
+
+Converting STEP to `--schema IFC5` emits an IFCX (JSON) document with native IFC5 entities alongside inline-schema-declared `ifclite::step::*` provenance (`preserveStep: true`). Converting that `.ifcx` back to its preserved STEP schema restores the STEP model losslessly (reconciling edits to `bsi::ifc::prop::Name`, `bsi::ifc::prop::Description`, and `ifclite::deleted`), while targeting a different STEP schema (`IFC2X3`, `IFC4`, or `IFC4X3`) reconstructs the preserved STEP first and then applies standard cross-schema conversion with its loss report and warnings. The CLI preserves geometry in STEP provenance for restoration. The native IFCX entities carry no meshes.
+
+Native `.ifcx` documents (without STEP provenance) convert to schema-valid IFC4 STEP (`IfcProject`, spatial hierarchy, concrete IFC4 elements, native `IfcTriangulatedFaceSet` meshes, styles, materials, and properties) with a structured `IfcLite_IfcxDocument` property set referencing those native meshes so converting back to `--schema IFC5` restores the original IFCX losslessly.
 
 Handles entity type mapping automatically (e.g., `IfcWallStandardCase` → `IfcWall` when upgrading from IFC2X3 to IFC4). An IFC4X3 target is declared as `FILE_SCHEMA(('IFC4X3_ADD2'))`, the ISO 16739-1:2024 identifier for the layouts ifc-lite writes (see [which schema identifier is written](exporting.md#which-schema-identifier-is-written)).
 
@@ -1319,19 +1371,20 @@ ifc-lite ext verify my-tool.iflx --key ~/.config/ifclite/key.public.iflk --json
 | `test <dir>` | Run `manifest.tests` against an in-process sandbox. Exits non-zero on any failure. |
 | `keygen` | Generate an Ed25519 keypair and write `<prefix>.public.iflk` + `<prefix>.private.iflk` (private file is `0600`). |
 | `sign <bundle>` | Sign a directory or unsigned `.iflx`. |
-| `verify <bundle>` | Inspect a `.iflx` — manifest, files, capabilities, signature. With `--key`, verify the embedded signature matches the expected public key fingerprint. |
-| `capabilities` | List every capability in the catalogue. |
+| `verify <bundle>` | Inspect a `.iflx` and verify its embedded signature if signed. Successful text output shows `id@version`, signing status and, for a signed bundle, its fingerprint and signing time. With `--key`, require a signed bundle and the expected public key fingerprint. |
+| `capabilities` | List every capability in the catalogue with its risk tier and description. |
 
 **Common flags:**
 
 | Flag | Description |
 |------|-------------|
-| `--json` | Machine-readable output (validate / test / verify) |
+| `--json` | Machine-readable output (validate / test / verify / capabilities) |
 | `--bail` | Stop on first test failure (`ext test`) |
-| `--out <file>` | Output path (pack / sign / keygen) |
-| `--key <file>` | Key file path (sign / verify) |
+| `--out <file>` | Output path (pack / sign); key-file prefix for keygen |
+| `--key <file>` | Private key for `sign` or `pack`; passing it to `pack` enables signing. Public key for `verify`. |
 | `--id <id>` | Override the manifest id during `ext init` |
 | `--name <name>` | Override the manifest name during `ext init` |
+| `--label <name>` | Label stored in the keypair (`ext keygen`) |
 
 The full design lives in [Authoring Extensions](extension-authoring.md). For the security model — capability grammar, sandbox limits, signing semantics — see [the threat-model RFC](../architecture/ai-customization/02-security.md).
 
@@ -1358,15 +1411,19 @@ ifc-lite layer log main --json
 | `status` | Show the draft and whether its base ref moved |
 | `diff <side>` | Diff composed states; a side is a ref, layer id, or `.ifcx` file. `--against <side>`, `--components`, `--json` |
 | `merge <layer-id>` | Merge a candidate into a ref (fast-forward or three-way plan). `--into <ref>`, `--preview`, `--resolve ours\|theirs`, `--waive <spec> --reason "<text>"`, `--approved-by <principal>`, `--allow-unrelated`, `--json` |
-| `push <ref\|layer-id>` | Upload a ref's stack (or one layer) plus its check evidence to a layer registry. `--registry <url>`, `--token <bearer>`, `--set-ref`, `--json` |
+| `push <ref\|layer-id>` | Upload a ref's stack (or one layer) plus its check evidence to a layer registry. `--registry <url>`, `--token <bearer>` (falls back to `IFC_LITE_REGISTRY_TOKEN`), `--set-ref`, `--json`. A refused ref policy exits 3 |
 | `log <ref>` | Provenance log, newest first. `--json` |
-| `bake <ref> -o <out>` | Materialize a tombstone-free flat document |
+| `bake <ref> -o <out>` | Materialize a tombstone-free flat document (`--out` works as well as `-o`) |
 | `revert <layer-id>` | Publish an inverse layer and append it to a ref. `--in <ref>`, `--resolve ours\|theirs`, `--json` |
 | `rebase <layer-id>` | Re-plan a candidate onto a ref's current stack and publish the rebased layer. `--onto <ref>`, `--json` |
 
 All subcommands honour `--store <dir>` (default `<cwd>/.ifc-lite`). Exit codes:
 0 clean, 2 conflicts, 3 policy failure, 4 scope violation (with `--strict-scope`),
 5 unrelated merge base (override with `--allow-unrelated`), and 1 generic errors.
+
+On a local ref protected by `--require-human-approval`, merges of agent-authored
+layers and layers with an unreadable author kind or a missing or blank author
+principal require `--approved-by <principal>`.
 
 ---
 
@@ -1414,6 +1471,13 @@ ifc-lite eval tests/models/cost/buildingsmart-cost-composition.ifc "bim.cost.eva
 ifc-lite eval model.ifc "bim.query().byType('IfcDoor').toArray().filter(d => d.name.includes('Fire'))"
 ```
 
+| Flag | Description |
+|------|-------------|
+| `--type <T[,T]>` | Evaluate the expression once per entity of these types, with `ref` bound to each (`"bim.quantity(ref, 'GrossSideArea')" --type IfcWall`) |
+| `--limit <N>` | With `--type`, stop after N entities |
+| `--viewer <port>` | Forward `bim.viewer.*` calls to a running viewer (`ifc-lite view`) |
+| `--json` | Machine-readable output |
+
 Cost reads use the loaded IFC source snapshot; pending generic mutation overlays
 are not included until the source is replaced or reloaded.
 
@@ -1447,6 +1511,7 @@ Run JavaScript files with the full `bim` SDK available.
 
 ```bash
 ifc-lite run analysis.js model.ifc
+ifc-lite run analysis.js model.ifc --viewer 3456   # stream bim.viewer.* calls to a running viewer
 ```
 
 **Example script (`analysis.js`):**
@@ -1578,7 +1643,8 @@ sequence produces byte-identical reward lines.
 instead of loading a file; mid-session `{"type":"reset","seed":8}` swaps to
 a fresh generated episode. Episode generation dynamically imports
 `tools/world-gym/` from a repo checkout; the published npm package prints a
-clear error for `--seed` while `--model` keeps working. See the
+clear error for `--seed` while `--model` keeps working. `--locale en|de|fr`
+sets the language of IDS check messages in the reward lines (default `en`). See the
 [`@ifc-lite/cli` README](https://github.com/LTplus-AG/ifc-lite/tree/main/packages/cli#gym)
 for the full protocol reference.
 
@@ -1944,6 +2010,10 @@ Run `ifc-lite schema` to see the full API before writing eval expressions.
 
 ## Command Reference
 
+The `georef` command reads, writes, checks and fixes georeferencing (`show`, `set`, `update`, `remove`, `check`, `fix`). See [Georeferencing](georeferencing.md) for flags and finding codes.
+
+The `site-context` command builds one GLB of Swiss terrain, parcels and neighbouring buildings around a georeferenced model, a coordinate or an EGRID. See [Site Context](site-context.md) for flags and the required attribution.
+
 The `semantic` command reads JSON/SPARQL providers, generates shared profile artifacts, validates JSON or RDF, and operates an authenticated HTTPS relay. See [Headless semantic records](semantic-headless.md) for flags, result formats, credential references, and reproduction examples.
 
 <!-- BEGIN GENERATED: cli-commands -->
@@ -1972,7 +2042,7 @@ The `semantic` command reads JSON/SPARQL providers, generates shared profile art
 | `rekey` | Carry a table keyed on old element keys across a revision |
 | `validate` | Structural validation checks |
 | `bsdd` | buildingSMART Data Dictionary lookup |
-| `stats` | Auto-calculated model KPIs and health check |
+| `stats` | Model KPIs and health check (areas m2, volumes m3, in SI; unreadable units left out) |
 | `mutate` | Modify properties/attributes and save |
 | `generate-spaces` | Derive IfcSpace from walls (slab/roof-aware height) |
 | `derive-structural` | Derive a linked structural analysis model from beams, columns, slabs, walls |
@@ -1985,7 +2055,7 @@ The `semantic` command reads JSON/SPARQL providers, generates shared profile art
 | `lod` | Generate lightweight LOD artifacts |
 | `simplify` | Demesher: simplify meshes, write lighter IFC |
 | `mcp` | Start an MCP server (files load over stdio) |
-| `ext` | Manage IFClite extensions (Phase 0 — validate, init) |
+| `ext` | Manage IFClite extensions: validate, init, keygen, pack, sign, verify, test, capabilities ("ext --help") |
 | `layer` | Layered change tracking over a local store (.ifc-lite/) |
 | `ref` | Manage named refs in the layer store |
 | `oci` | Publish an IFC file to an OCI registry (any model argument may also be oci://...) |

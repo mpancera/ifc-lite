@@ -27,7 +27,6 @@
  */
 
 import { getViewerStoreApi } from '@/store';
-import { loadIdsContent } from '@/hooks/ids/loadIdsContent';
 import { useViewerStore } from '@/store';
 import { openDemoFile } from '../dataset';
 import { modelsSettled } from '../model-lookup';
@@ -102,6 +101,8 @@ export const STRAND_02_MODEL_ALREADY_THERE: ScreenflowClip = {
       perform: async () => {
         const res = await fetch(IDS_PATH);
         if (!res.ok) throw new Error(`IDS nicht gefunden: ${res.status} ${IDS_PATH}`);
+        // Loaded on demand: the IDS engine must not join the startup chunks.
+        const { loadIdsContent } = await import('@/hooks/ids/loadIdsContent');
         loadIdsContent(useViewerStore, await res.text());
       },
       // The document is parsed and audited before it can be run; a

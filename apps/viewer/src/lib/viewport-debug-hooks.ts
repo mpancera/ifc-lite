@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 import { readPerfFlag } from './perf/flags.js';
 import { sceneIdentityEnabled, tappedSceneSnapshots, resetSceneIdentityTap } from './perf/sceneIdentityTap.js';
-import { appearanceSourceTriangle, MathUtils, type Renderer } from '@ifc-lite/renderer';
+import { appearanceSourceTriangle, MathUtils, type Renderer } from '@ifc-lite/renderer/core';
 import type { MeshData } from '@ifc-lite/geometry';
 import { compactHydrationStats } from '@ifc-lite/geometry/compact';
 import { getPointCloudScanSample } from '@/hooks/ingest/pointCloudScanCache';
@@ -136,11 +136,16 @@ export function installViewportDebugHooks(
   }
   // Constant-time read of the renderer-owned snapshot; no scene collection walks.
   host.__ifc_lite_render_frame__ = () => renderer.getFrameStats();
-  // `?compactGeom`: pages drawn, and how many compact meshes something decoded back to f32 (0 after a plain load).
-  host.__ifc_lite_compact_stats__ = () => ({
-    pages: renderer.getScene().getBatchedMeshes().filter((batch) => batch.indexFormat === 'uint16').length,
-    decoded: compactHydrationStats(),
-  });
+  // Compact geometry (primary loads past the small-file tier): pages drawn, and how many compact meshes something decoded back to f32 (0 after a plain load);
+  // `scene`: meshes on pages, and those the scene sent to buckets decoded, by reason.
+  host.__ifc_lite_compact_stats__ = () => {
+    const scene = renderer.getScene();
+    return {
+      pages: scene.getBatchedMeshes().filter((batch) => batch.indexFormat === 'uint16').length,
+      decoded: compactHydrationStats(),
+      scene: scene.getCompactStats?.() ?? null,
+    };
+  };
   // Constant-time: the viewer's own settled rule (store not streaming, no pending shards, no queued meshes,
   // no streaming fragments, no finalize running), and a wanted section drawing (cap, 2D panel) caught up
   // with the live cut, so a screenshot never races the cap (#11428). The load scoreboard gates its
@@ -154,6 +159,8 @@ export function installViewportDebugHooks(
     // screen-sized attachments (MSAA colour/object-id/depth, picker, post passes).
     gpu: { ...renderer.getScene().getResidentGpuBytes(), renderTargets: renderer.getRenderTargetBytes() },
     cpuBytes: renderer.getScene().getResidentCpuBytes(),
+    // Instanced occurrences/templates and the GPU-driven pool's engagement (gpu-instancing-phase2 qualification).
+    instancing: renderer.getScene().getInstancingStats?.() ?? null,
     // GPU-resident point-cloud points: what COPC LOD bounds by its budget (#6869).
     pointCloudPoints: renderer.getPointCloudPointCount(),
     // Internal Gaussian adapter residency and pass counters (#8565): no capture contents.

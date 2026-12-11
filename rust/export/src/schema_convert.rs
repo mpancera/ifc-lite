@@ -14,50 +14,12 @@ use crate::schema_plan::{plan_for, Adjust, Plan};
 use crate::schema_unrepresented::{product_proxy, resolve_unrepresented_entity, UnrepresentedEntityError};
 use crate::step_slot::{slot_is, split_top_level_args};
 
-/// Canonicalize a FILE_SCHEMA label to one of the four families we convert
-/// between. Re-export's default for a label naming no family is IFC4.
+/// Resolve the FILE_SCHEMA family, defaulting to IFC4 for an unrecognized label.
 pub(crate) fn canon(s: &str) -> &'static str {
     SchemaFamily::from_label(s).unwrap_or(SchemaFamily::Ifc4).as_str()
 }
 
-fn map_2x3_to_4(t: &str) -> Option<&'static str> {
-    Some(match t {
-        "IFCELECTRICDISTRIBUTIONPOINT" => "IFCELECTRICDISTRIBUTIONBOARD",
-        "IFCGASTERMINALTYPE" => "IFCBURNERTYPE",
-        "IFCEQUIPMENTELEMENT" => "IFCBUILDINGELEMENTPROXY",
-        "IFCRELCONNECTSSTRUCTURALELEMENT" => "IFCRELASSIGNSTOPRODUCT",
-        _ => return None,
-    })
-}
-
-fn map_4_to_2x3(t: &str) -> Option<&'static str> {
-    Some(match t {
-        "IFCBURNERTYPE" => "IFCGASTERMINALTYPE",
-        "IFCCHIMNEY" | "IFCSHADINGDEVICE" | "IFCCIVILELEMENT" | "IFCGEOGRAPHICELEMENT"
-        | "IFCBEARING" | "IFCCOURSE" | "IFCKERB" | "IFCBUILTELEMENT" => "IFCBUILDINGELEMENTPROXY",
-        "IFCDEEPFOUNDATION" => "IFCFOOTING",
-        "IFCPAVEMENT" => "IFCSLAB",
-        "IFCFACILITY" | "IFCBRIDGE" | "IFCROAD" | "IFCRAILWAY" | "IFCMARINEFACILITY" => "IFCBUILDING",
-        "IFCFACILITYPART" | "IFCFACILITYPARTCOMMON" | "IFCBRIDGEPART" | "IFCROADPART"
-        | "IFCRAILWAYPART" | "IFCMARINEPART" => "IFCBUILDINGSTOREY",
-        // IFC4 renamed the IFC2X3 door/window type objects. Left unmapped,
-        // `should_skip_entity`-adjacent proxy fallback below treated them as
-        // having no IFC2X3 representation and replaced every one with an
-        // IFCPROXY carrying a freshly minted GlobalId (mirrors TS #3653).
-        // `BY_NAME_ATTR_REMAP_TYPES` reconciles their attribute lists by
-        // name since IFC4 inserted ElementType/PredefinedType mid-list.
-        "IFCDOORTYPE" => "IFCDOORSTYLE",
-        "IFCWINDOWTYPE" => "IFCWINDOWSTYLE",
-        // #4206, door/window's bug class: unmapped, fell through to a proxy.
-        "IFCSTRUCTURALLOADCASE" => "IFCSTRUCTURALLOADGROUP",
-        "IFCSTRUCTURALCURVEACTION" => "IFCSTRUCTURALLINEARACTION",
-        "IFCSTRUCTURALSURFACEACTION" => "IFCSTRUCTURALPLANARACTION",
-        // #10763: IFC4 deleted these subtypes for the now-concrete supertype (`schema_attr_maps`).
-        "IFCMATERIALPROPERTIES" => "IFCEXTENDEDMATERIALPROPERTIES",
-        "IFCPROFILEPROPERTIES" => "IFCGENERALPROFILEPROPERTIES",
-        _ => return None,
-    })
-}
+pub(crate) use crate::schema_type_maps::{rename_type, should_skip_entity};
 
 /// Renamed types whose source and target attribute lists share names but
 /// neither is a positional prefix of the other (IFC4 inserted `ElementType`/
@@ -114,42 +76,6 @@ pub(crate) fn holds_value(slot: &str) -> bool {
     !matches!(&*bare, "" | "$" | "*")
 }
 
-fn map_4x3_to_4(t: &str) -> Option<&'static str> {
-    Some(match t {
-        "IFCFACILITY" | "IFCBRIDGE" | "IFCROAD" | "IFCRAILWAY" | "IFCMARINEFACILITY" => "IFCBUILDING",
-        "IFCFACILITYPART" | "IFCFACILITYPARTCOMMON" | "IFCBRIDGEPART" | "IFCROADPART"
-        | "IFCRAILWAYPART" | "IFCMARINEPART" => "IFCBUILDINGSTOREY",
-        "IFCBUILTELEMENT" | "IFCEARTHWORKSCUT" | "IFCEARTHWORKSELEMENT" | "IFCEARTHWORKSFILL"
-        | "IFCNAVIGATIONELEMENT" | "IFCMOORINGDEVICE" | "IFCRAIL" | "IFCREINFORCEDSOIL"
-        | "IFCSIGN" | "IFCSIGNAL" | "IFCTRACKELEMENT" | "IFCKERB" | "IFCCOURSE" => {
-            "IFCBUILDINGELEMENTPROXY"
-        }
-        "IFCCAISSONFOUNDATION" => "IFCFOOTING",
-        "IFCPAVEMENT" => "IFCSLAB",
-        "IFCCONVEYORSEGMENT" => "IFCFLOWSEGMENT",
-        "IFCLIQUIDTERMINAL" => "IFCFLOWTERMINAL",
-        "IFCMOBILETELECOMMUNICATIONSAPPLIANCE" => "IFCCOMMUNICATIONSAPPLIANCE",
-        "IFCDISTRIBUTIONBOARD" => "IFCELECTRICDISTRIBUTIONBOARD",
-        "IFCELECTRICFLOWTREATMENTDEVICE" => "IFCFLOWTREATMENTDEVICE",
-        _ => return None,
-    })
-}
-
-/// IFC4X3 alignment and positioning types replaced by [`product_proxy`] in
-/// IFC2X3 or IFC4. A bare rename would keep the wrong slot count and put the
-/// alignment enum in `ProxyType` (EXPORT-MERGE-8, #7683).
-pub(crate) fn should_skip_entity(t: &str, to: &str) -> bool {
-    if to == "IFC4X3" || to == "IFC5" {
-        return false;
-    }
-    matches!(
-        t,
-        "IFCALIGNMENTCANT" | "IFCALIGNMENTHORIZONTAL" | "IFCALIGNMENTVERTICAL" | "IFCALIGNMENTSEGMENT"
-            | "IFCALIGNMENT" | "IFCREFERENT" | "IFCLINEARELEMENT" | "IFCPOSITIONINGELEMENT"
-            | "IFCLINEARPOSITIONINGELEMENT"
-    )
-}
-
 /// Positional attribute names `entity_type` declares in the canonical schema
 /// `schema`, from core's EXPRESS registry: the one home for them (#7683).
 /// `None` for an undeclared type or IFC5, which has no EXPRESS registry.
@@ -161,40 +87,8 @@ pub(crate) fn schema_attribute_names(schema: &str, entity_type: &str) -> Option<
     }
 }
 
-/// Convert an entity type name between schemas (with multi-step chaining).
-/// This owned test helper uses the same [`rename_type`] as the schema plan.
 #[cfg(test)]
-pub(crate) fn convert_entity_type(entity_type: &str, from: &str, to: &str) -> String {
-    let (from, to) = (canon(from), canon(to));
-    if from == to {
-        return entity_type.to_string();
-    }
-    let u = entity_type.to_uppercase();
-    rename_type(&u, from, to).map_or(u, str::to_string)
-}
-
-/// The replacement for an uppercase type name when it changes between schemas.
-pub(crate) fn rename_type(u: &str, from: &str, to: &str) -> Option<&'static str> {
-    if to == "IFC2X3" {
-        if let Some(target) = crate::schema_mep::ifc2x3_type(u) {
-            return Some(target);
-        }
-    }
-    match (from, to) {
-        ("IFC2X3", "IFC4") => map_2x3_to_4(u).or_else(|| crate::schema_attr_maps::upgrade_type(u)),
-        ("IFC2X3", "IFC4X3") => crate::schema_ifc4x3_upgrade::rename(u)
-            .or_else(|| rename_type(u, "IFC2X3", "IFC4")),
-        ("IFC4", "IFC4X3") => crate::schema_ifc4x3_upgrade::rename(u),
-        ("IFC2X3", "IFC5") => map_2x3_to_4(u),
-        ("IFC4", "IFC2X3") => map_4_to_2x3(u),
-        ("IFC4X3", "IFC4") | ("IFC5", "IFC4") => map_4x3_to_4(u),
-        ("IFC4X3", "IFC2X3") | ("IFC5", "IFC2X3") => match map_4x3_to_4(u) {
-            Some(s1) => Some(map_4_to_2x3(s1).unwrap_or(s1)),
-            None => map_4_to_2x3(u),
-        },
-        _ => None,
-    }
-}
+pub(crate) use tests::convert_entity_type;
 
 /// Deterministic 22-char IFC-GUID-shaped placeholder derived from an express id
 /// (used for proxy fallbacks + synthesized pset/rel entities; avoids a clock/RNG in wasm).
@@ -221,22 +115,47 @@ pub fn convert_step_line(
     to: &str,
     express_id: u32,
     slots: &mut Ifc2x3SlotFill,
-    checks: Option<&mut ConversionChecks>,
+    mut checks: Option<&mut ConversionChecks>,
 ) -> Result<String, UnrepresentedEntityError> {
     let (cfrom, cto) = (canon(from), canon(to));
     if cfrom == cto {
         return Ok(line.to_string());
     }
-    let mut checks = checks;
+    let tessellated = checks.as_deref().and_then(|c| c.tessellation.apply(express_id, line)); // #12565: a face set, a resource it consumed, or the representation naming it
+    let line = match &tessellated {
+        Some(crate::schema_tessellation::Applied::Done(done)) => return Ok(done.clone()),
+        Some(crate::schema_tessellation::Applied::Retyped(text)) => text.as_str(),
+        Some(crate::schema_tessellation::Applied::Refused { entity_type, reason }) => {
+            return Err(UnrepresentedEntityError {
+                express_id,
+                entity_type: (*entity_type).into(),
+                to_schema: to.to_string(),
+                reason: Some(*reason),
+            });
+        }
+        None => line,
+    };
+    if !(match checks.as_deref_mut() { Some(c) => c.boundaries.apply(express_id, line, cfrom, cto, &mut c.attribute_values_dropped), None => crate::schema_space_boundary::SpaceBoundaryElements::default().apply(express_id, line, cfrom, cto, &mut 0) }) { return Ok(String::new()); }
+    // #12611: an indexed poly curve written as a polyline, or its point list omitted.
+    match checks.as_deref().and_then(|c| c.indexed_curves.apply(express_id)) {
+        Some(crate::schema_indexed_curves::Applied::Done(done)) => return Ok(done),
+        Some(crate::schema_indexed_curves::Applied::Refused(curve)) => {
+            return Err(UnrepresentedEntityError { express_id: curve, entity_type: "IfcIndexedPolyCurve".into(), to_schema: to.to_string(), reason: Some(crate::schema_indexed_curves::ARC_REASON) });
+        }
+        None => {}
+    }
     let Some(line) = (match checks.as_deref_mut() { Some(c) => c.materials.apply(express_id, line, cfrom, &mut c.attribute_values_dropped), None => crate::schema_material_referent::MaterialReferents::for_target(cto).apply(express_id, line, cfrom, &mut 0) }) else { return Ok(String::new()) };
     let mut converted = convert_record(&line, cfrom, cto, express_id, checks.as_deref_mut())?;
+    if converted.is_empty() { return Ok(converted); }
     converted = crate::schema_retyped::apply(converted, cfrom, cto, checks.as_deref_mut().map(|c| &mut c.attribute_values_dropped)); // #10778
     converted = crate::schema_userdefined_label::carry(&line, converted, cfrom, cto, checks.as_deref_mut().map(|c| &mut c.attribute_values_dropped)); // #10824
     if let Some(checks) = checks {
         if let Some(repointed) = checks.structural.values.placement(express_id).and_then(|p| crate::step_log::replace_argument(&converted, 5, &format!("#{p}"))) {
             converted = repointed;
         }
-        converted = checks.enums.apply(checks.forms.apply(converted, cfrom, cto, express_id, &mut checks.attribute_values_dropped)?, cto);
+        let formed = checks.forms.apply(converted, cfrom, cto, express_id, &mut checks.attribute_values_dropped)?;
+        converted = if cto == "IFC2X3" { checks.enums.apply_with_source(formed, cto, Some((&line, cfrom))) }
+            else { checks.enums.apply(formed, cto) };
         converted = checks.documents.apply(express_id, converted, &mut checks.attribute_values_dropped);
         if cto == "IFC2X3" { converted = checks.structural.after(express_id, converted); }
         let deferred = checks.typed_properties.capture(line.as_ref(), cfrom, cto, express_id);
@@ -289,9 +208,10 @@ fn convert_record(
     };
 
     if let Some(c) = checks.as_deref_mut() {
-        if let Some((body, cause_dropped)) = c.structural.rewrite(express_id, &entity_type, &args) {
-            c.attribute_values_dropped += usize::from(cause_dropped);
-            return Ok(format!("{prefix}{body};"));
+        c.structural.varying.require_constant_load(express_id, &entity_type, &args)?;
+        if let Some((body, dropped)) = c.structural.rewrite(express_id, &entity_type, &args) {
+            c.attribute_values_dropped += dropped;
+            return Ok(if body.is_empty() { body } else { format!("{prefix}{body};") });
         }
     }
     let cause_carried = checks.as_ref().is_some_and(|c| c.structural.cause(express_id, &entity_type).is_some());
@@ -307,9 +227,10 @@ fn convert_record(
         return Ok(format!("{prefix}{}({attrs});", rename_type(&entity_type, cfrom, cto).unwrap_or(&entity_type)));
     }
     let merged = checks.as_ref().is_some_and(|c| c.merged);
-    let (plan, dropped) = match checks {
-        Some(c) => (c.plans.get(&entity_type, cfrom, cto), Some(&mut c.attribute_values_dropped)),
-        None => (plan_for(&entity_type, cfrom, cto), None),
+    let plan = match checks.as_deref_mut() {
+        Some(c) if c.structural.ports.proxies(&entity_type, &args) => Plan::Unrepresented,
+        Some(c) => c.plans.get(&entity_type, cfrom, cto),
+        None => plan_for(&entity_type, cfrom, cto),
     };
     let mut lost = 0usize;
     let out = match plan {
@@ -323,7 +244,6 @@ fn convert_record(
             } else { placeholder_guid(express_id) };
             product_proxy(prefix, &guid, &entity_type, &args)
         }
-        // #5116, see `resolve_unrepresented_entity`'s doc.
         Plan::Unrepresented => {
             let proxy = resolve_unrepresented_entity(prefix, &entity_type, &args, cto, express_id)?;
             lost = crate::schema_unrepresented::proxy_values_dropped(&args);
@@ -337,7 +257,9 @@ fn convert_record(
             let rebuilt;
             let attrs = match replaced.filter(|&i| args.get(i).is_some_and(|v| !slot_is(v, "$"))) {
                 Some(i) => {
-                    lost += usize::from(holds_value(&args[i]));
+                    if holds_value(&args[i]) {
+                        lost += 1;
+                    }
                     args[i] = "$".to_owned();
                     rebuilt = args.join(",");
                     rebuilt.as_str()
@@ -352,23 +274,26 @@ fn convert_record(
                     Cow::Owned(args[..keep].join(","))
                 }
                 Adjust::Pad(n) if !args.is_empty() && n > args.len() => {
-                    Cow::Owned(format!("{attrs}{}", ",$".repeat(n - args.len())))
+                    Cow::Owned(format!("{attrs}{}", crate::schema_ifc4_slots::padded_slots(cto, new_type, args.len(), n)))
                 }
                 // `GridFrames` already wrote this one in the target's layout.
                 Adjust::ByName(_, tgt) if &*entity_type == crate::schema_grid_frames::GRID_PLACEMENT && args.len() == tgt.len() => Cow::Borrowed(attrs),
                 Adjust::ByName(src, tgt) => {
+                    if new_type == "IFCBUILDINGSTOREY" {
+                        if let Some(c) = checks.as_deref_mut() { c.forms.omit_storey_attributes(&entity_type, &args, src, tgt); }
+                    }
                     lost += values_without_a_name(&args, src, tgt, cause_carried);
                     Cow::Owned(remap_attrs_by_name(&args, src, tgt))
                 }
-                Adjust::UpgradeIfc4x3(src, tgt) => Cow::Owned(crate::schema_ifc4x3_upgrade::remap(&entity_type, src, tgt, &args, &mut lost)),
+                Adjust::UpgradeSlots(src, tgt) => Cow::Owned(crate::schema_ifc4x3_upgrade::remap(&entity_type, src, tgt, &args, &mut lost)),
                 Adjust::Mapped(map, up, src, tgt) if !args.is_empty() => Cow::Owned(crate::schema_attr_maps::remap(map, up, &args, src, tgt, &mut lost)),
                 Adjust::Trim(_) | Adjust::Pad(_) | Adjust::Mapped(..) | Adjust::Keep => Cow::Borrowed(attrs),
             };
             format!("{prefix}{new_type}({final_attrs});")
         }
     };
-    if let Some(dropped) = dropped {
-        *dropped += lost;
+    if let Some(c) = checks {
+        c.attribute_values_dropped += lost;
     }
     Ok(out)
 }
@@ -378,7 +303,6 @@ pub(crate) fn targets_ifc2x3(to: &str) -> bool {
     SchemaFamily::from_label(to) == Some(SchemaFamily::Ifc2x3)
 }
 
-/// True when converting between these schemas changes entity types/attributes.
 pub fn needs_conversion(from: &str, to: &str) -> bool {
     canon(from) != canon(to)
 }
@@ -386,7 +310,6 @@ pub fn needs_conversion(from: &str, to: &str) -> bool {
 #[cfg(test)]
 #[path = "schema_convert_tests.rs"]
 mod tests;
-
 #[cfg(test)]
 #[path = "schema_registry_tests.rs"]
 mod registry_tests;

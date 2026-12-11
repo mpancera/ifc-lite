@@ -11,7 +11,9 @@
  * make the same window from forty worker batches one draw instead of forty,
  * raising effective instancing across batch calls without touching Rust.
  */
+import { hashGeometry } from './mesh-geometry-hash.js';
 import { POOL_PALETTE_MAX } from './gpu-instance-cull.js';
+import type { InstancedRteDeltaStream } from './instanced-rte.js';
 
 export interface PoolGeometry {
   vertexBuffer: GPUBuffer;
@@ -28,7 +30,7 @@ export interface PoolGroup {
   floats: number;
   /** The members' CPU arrays were dropped with the scene's geometry (`DrawGroups.releaseCpu`). */
   released: boolean;
-  /** Template slots sharing this geometry, with their own buffers. */
+  /** Template slots sharing this geometry; every member holds the group's one base mesh (`join`). */
   members: { slot: number; vertexBuffer: GPUBuffer; indexBuffer: GPUBuffer; positions: Float32Array; normals: Float32Array; indices: Uint32Array; count: number }[];
   indexCount: number;
   /** First occurrence of the group's compacted region, and its size (`layout`). */
@@ -36,22 +38,36 @@ export interface PoolGroup {
   capacity: number;
 }
 
+const standIns = new WeakMap<GPUDevice, GPUBuffer>();
+const standInBuffers = new WeakSet<GPUBuffer>();
+
 /**
- * Two independent 32-bit hashes of a template's geometry (positions, normals
- * and indices bit patterns: the vertex buffer draws all of them). The first
- * buckets; both together stand in for the full compare once a group's CPU
- * arrays were released.
+ * The 16 B stand-in for a pooled template's records and delta stream (the pool holds both). One per device:
+ * D3D12 places each buffer at 64 KiB, so two per template cost ~0.5 GiB on 4141 templates (Holter, joint arm).
+ * Lives as long as the device; `destroyTemplateBuffer` skips it.
  */
-function hashGeometry(positions: Float32Array, normals: Float32Array, indices: Uint32Array): [number, number] {
-  let h = 0x811c9dc5, k = 0x9747b28c;
-  const mix = (v: number): void => { h = Math.imul(h ^ v, 0x01000193); k = Math.imul(k ^ v, 0x5bd1e995); k ^= k >>> 13; };
-  for (const f of [positions, normals]) {
-    const p = new Uint32Array(f.buffer, f.byteOffset, f.length);
-    for (let i = 0; i < p.length; i++) mix(p[i]!);
+export function poolStandInBuffer(device: GPUDevice): GPUBuffer {
+  let buffer = standIns.get(device);
+  if (!buffer) {
+    buffer = device.createBuffer({ label: 'instanced-pool-standin', size: 16, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    standIns.set(device, buffer); standInBuffers.add(buffer);
   }
-  for (let i = 0; i < indices.length; i++) mix(indices[i]!);
-  return [(h ^ (positions.length * 31 + indices.length)) >>> 0, k >>> 0];
+  return buffer;
 }
+
+/** A pooled template's empty delta stream on the shared stand-in (`poolStandInBuffer`). */
+export function poolStandInDeltas(device: GPUDevice): InstancedRteDeltaStream {
+  return { buffer: poolStandInBuffer(device), scratch: new Float32Array(0), camera: null, runs: [] };
+}
+
+/** Free a template's per-template buffer; the shared pool stand-in stays (other templates hold it). */
+export function destroyTemplateBuffer(buffer: GPUBuffer | undefined): void {
+  if (buffer && !standInBuffers.has(buffer)) buffer.destroy();
+}
+
+/** Pool tables grow and trim in steps of this many occurrences (244 B each: about 1 MiB a step). */
+export const POOL_CAPACITY_STEP = 4096;
+export const roundCapacity = (n: number): number => Math.max(POOL_CAPACITY_STEP, Math.ceil(n / POOL_CAPACITY_STEP) * POOL_CAPACITY_STEP);
 
 /** Element-wise equality; Float32Arrays compare bit patterns (so -0/NaN match exactly). */
 export function sameArray(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
@@ -93,7 +109,9 @@ export class DrawGroups {
       const list = this.byHash.get(hash);
       if (list) list.push(group); else this.byHash.set(hash, [group]);
     }
-    this.groups[group]!.members.push({ slot, vertexBuffer: geometry.vertexBuffer, indexBuffer: geometry.indexBuffer, positions: geometry.positions, normals: geometry.normals, indices: geometry.indices, count });
+    // One base mesh per group: a joiner draws (and is drawn) with the first member's buffers, so its own copy can go.
+    const first = this.groups[group]!.members[0];
+    this.groups[group]!.members.push({ slot, vertexBuffer: first?.vertexBuffer ?? geometry.vertexBuffer, indexBuffer: first?.indexBuffer ?? geometry.indexBuffer, positions: geometry.positions, normals: geometry.normals, indices: geometry.indices, count });
     return group;
   }
 
@@ -103,9 +121,11 @@ export class DrawGroups {
     for (const g of this.groups) { g.released = true; for (const m of g.members) Object.assign(m, none); }
   }
 
-  leave(group: number, slot: number): void {
+  /** Drop `slot` from `group`; true when no member is left (the shared base mesh is then free to destroy). */
+  leave(group: number, slot: number): boolean {
     const g = this.groups[group];
     if (g) g.members = g.members.filter((m) => m.slot !== slot);
+    return !g || g.members.length === 0;
   }
 
   /**
@@ -216,6 +236,13 @@ export class FreeRanges {
     if (next && base + count === next.base) { this.ranges[i]!.count += next.count; this.ranges.splice(i + 1, 1); }
     const prev = this.ranges[i - 1];
     if (prev && prev.base + prev.count === base) { prev.count += this.ranges[i]!.count; this.ranges.splice(i, 1); }
+  }
+  /** The first id of a released range ending at `end` (dropping that range), else `end`. */
+  popTail(end: number): number {
+    const last = this.ranges[this.ranges.length - 1];
+    if (!last || last.base + last.count !== end) return end;
+    this.ranges.pop();
+    return last.base;
   }
   /** First of `count` reused occurrences, or -1 when no released range fits. */
   take(count: number): number {

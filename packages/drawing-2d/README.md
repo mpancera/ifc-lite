@@ -35,6 +35,7 @@ const cut: StoreyCut = {
   frame: { ...geometryResult.coordinateInfo, buildingOrigin: { z: buildingZ } },
 };
 const drawing = await generateFloorPlan(geometryResult.meshes, cut, {
+  openingSymbols: true,
   includeHiddenLines: true,
   includeProjection: true,
 });
@@ -81,9 +82,8 @@ const drawing = await generator.generate(meshes, config, {
 
 // Hatching is a separate pass, for callers rendering the drawing themselves:
 // it returns the cut polygons' hatch as DrawingLine[]. `exportToSVG`'s
-// `showHatching` does NOT consume these — it derives its own hatching layer
-// from `drawing.cutPolygons` (svg-exporter.ts:151), so passing both just
-// draws the same hatch twice.
+// `showHatching` does NOT consume these — it hatches `drawing.cutPolygons`
+// with SVG patterns, so drawing these lines on top would hatch twice.
 const hatchLines = generator.generateHatching(drawing);
 console.log(`${hatchLines.length} hatch lines`);
 
@@ -231,6 +231,28 @@ const svg = exportToSVG(drawing, {
 ```
 
 Unsupported entity types are counted in `underlay.skipped` rather than failing the import; parse problems (missing blocks, spline approximations, unknown units) surface in `underlay.warnings`.
+
+## DXF export
+
+`exportToDXF(drawing, options?)` writes a `Drawing2D` as an ASCII DXF string (the `DXFExporter` class underneath), for handing a generated plan or section to CAD. A cardinal `x` section is written as seen from +X, the same orientation `exportToSVG` draws, and a plan is written north-up (Y up); `coordinateTransform` receives the points after those flips. Underlays (world plan coordinates, +Y north, as for `exportToSVG`) go through the same flips, so they stay on the drawing.
+
+By default, DXF uses the drawing's appearance colours. Set `plotPenColors: true` to assign a distinct AutoCAD Color Index to each plot pen. The drawing guide lists the weights for a colour-dependent plot style table (CTB).
+
+## GPU section cutting
+
+`isGPUComputeAvailable()` reports whether WebGPU compute shaders are available; `GPUSectionCutter` runs the section cut on the GPU there. `SectionCutter` is the CPU path.
+
+## To-scale PDF and view export helpers
+
+The package does not write PDF itself. It ships the arithmetic and geometry a caller needs to print a drawing at an exact scale:
+
+- `computePdfScaleLayout(bounds, scaleFactor, marginMm?)` returns the page size and world-to-millimetre transform. Pass the transform to `worldPointToPdfMm` or `worldLengthToPdfMm`, and pass the scale factor to `formatSheetScaleLabel`.
+- `buildCameraSectionPlane` turns the current camera into a section plane, `clipMeshesToHalfSpace` clips meshes to its kept side on the CPU, and `projectWorldLineSeeds` turns world segments into drawing lines (`GeneratorOptions.extraLines`).
+- `buildColorRaster` rasterizes flat-shaded surfaces as an RGBA underlay for the vector line work.
+
+## Object styles
+
+`DEFAULT_OBJECT_STYLES` holds the per-IFC-type cut and projection pens and cut-face hatch (Revit-like "Object Styles"). `resolveObjectStyle(ifcType, overrides?)` merges user overrides on top; `isIfcTypeVisible` and `getHiddenIfcTypes` answer which types the drawing should include, so callers can filter meshes first.
 
 ## API
 

@@ -5,6 +5,7 @@ import { GeometryProcessor, type MeshData, type GeometryResult } from '@ifc-lite
 import { GEOM_CLASS_INSTANCED_TYPE } from '@ifc-lite/geometry/geometry-class';
 import { useViewerStore } from '@/store';
 import { hasRetainedShapeOnlyModel, RETAINED_SHAPE_ONLY_REASON } from '@/store/retainedGeometry';
+import { hasUnboundedStreamingModel, UNBOUNDED_READ_ONLY_REASON } from '@/store/unboundedStreaming';
 import { buildHiddenIfcTypes, classFilterActive, isMeshTypeVisible } from '@/store/typeVisibilityFilter';
 import { retypedClasses } from '@/lib/visibility/structural-view';
 import { resolveExportVisibility } from '@/store/exportVisibility';
@@ -16,6 +17,10 @@ import { resolve as t } from '@/i18n/registry';
 export interface NativeGlbSettings { visibleOnly: boolean; includeMetadata: boolean; lit: boolean; colorSource: 'rendering' | 'shading' }
 /** The native dialog's exact source-versus-mesh assembler. Released CPU geometry (#10264) is read back first. */
 export function produceNativeGlb(selectedModelId: string, selectedModel: { geometryResult: GeometryResult }, options: NativeGlbSettings, checkpoint = () => {}, onAssembler?: (fromSourceBytes: boolean) => void) {
+  const state = useViewerStore.getState();
+  if (state.models.get(selectedModelId)?.isUnboundedStreaming || hasUnboundedStreamingModel(state.models)) {
+    return Promise.reject(new Error(t(UNBOUNDED_READ_ONLY_REASON)));
+  }
   const rendererModelIndex = modelIndices.assignedIndex(selectedModelId);
   return withReleasedExportGeometry(
     (context) => assembleNativeGlb(selectedModelId, selectedModel, options, checkpoint, onAssembler, context, rendererModelIndex),
@@ -34,6 +39,7 @@ async function assembleNativeGlb(
 ) {
   const state = useViewerStore.getState(); const { typeVisibility, mergeLayers } = state;
   const live = state.models.get(selectedModelId);
+  if (live?.isUnboundedStreaming || hasUnboundedStreamingModel(state.models)) throw new Error(t(UNBOUNDED_READ_ONLY_REASON));
   if (live && hasRetainedShapeOnlyModel(new Map([[selectedModelId, live]]))) throw new Error(t(RETAINED_SHAPE_ONLY_REASON));
   const { visibleOnly, includeMetadata, lit, colorSource } = options;
   let fromSourceBytes = false; checkpoint();
@@ -44,7 +50,6 @@ async function assembleNativeGlb(
       //
       // Include this model's GPU-instanced occurrences, which are absent from its flat mesh list.
       const federatedModel = state.models.get(selectedModelId);
-      const idOffset = federatedModel?.idOffset ?? 0;
 
       // Re-mesh the model's STEP bytes when that can express this export exactly,
       // else assemble from the meshes the viewer already holds.
@@ -57,18 +62,12 @@ async function assembleNativeGlb(
         // `null`/`undefined` (no filter) must stay distinct from an empty-but-active
         // filter all the way to the wasm boundary — collapsing them here silently
         // exported the whole model when isolation matched nothing (#4328 follow-up).
-        const toLocal = (set: Set<number> | null | undefined): Uint32Array | undefined => {
-          if (set == null) return undefined;
-          const out: number[] = [];
-          for (const g of set) {
-            const local = g - idOffset;
-            if (local > 0) out.push(local);
-          }
-          return new Uint32Array(out);
-        };
+        // The local ids are already scoped to this model, overlay ids included (#12215).
+        const toArray = (set: Set<number> | null | undefined): Uint32Array | undefined =>
+          set == null ? undefined : Uint32Array.from([...set].filter((local) => local > 0));
         const visibility = visibleOnly ? resolveExportVisibility(state, selectedModelId) : undefined;
-        const hidden = (visibility && toLocal(visibility.hiddenGlobalIds)) ?? new Uint32Array();
-        const isolated = visibility ? toLocal(visibility.isolatedGlobalIds) : undefined;
+        const hidden = (visibility && toArray(visibility.hiddenLocalIds)) ?? new Uint32Array();
+        const isolated = visibility ? toArray(visibility.isolatedLocalIds) : undefined;
         const hiddenTypesCsv = visibleOnly
           ? [...buildHiddenIfcTypes(typeVisibility)].join(',')
           : '';

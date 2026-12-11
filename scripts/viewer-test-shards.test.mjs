@@ -5,14 +5,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   EMPTY_MANIFEST,
   MANIFEST_PATH,
   assignShards,
-  packManifest,
   parseManifest,
   pathHash,
   selectShard,
@@ -22,7 +22,7 @@ import { attributeFiles, declaredTitles, parseTapLog } from './lib/viewer-test-d
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const VIEWER = join(ROOT, 'apps/viewer');
 const SCRIPT = join(ROOT, 'scripts/viewer-test-shards.mjs');
-const SHARDS = 16;
+const SHARDS = 20;
 
 /** The viewer's test files exactly as its `test` script's `find` sees them. */
 function realTestFiles() {
@@ -38,45 +38,86 @@ function realTestFiles() {
   return out.sort();
 }
 
+// Floor for the real viewer suite, so an empty or truncated walk cannot pass.
+const MIN_VIEWER_FILES = 1000;
+
 const manifest = parseManifest(readFileSync(MANIFEST_PATH, 'utf8'));
 const files = realTestFiles();
 
-test('measured durations cover at least 95% of the current viewer suite (#10279)', () => {
-  // Newly added files may use the hash fallback. A refresh must keep that
-  // exception small enough that LPT still schedules almost the entire suite.
-  const measured = files.filter(path => Object.hasOwn(manifest.seconds, path));
-  assert.ok(measured.length >= Math.ceil(files.length * 0.95),
-    `${measured.length}/${files.length} current tests have measured durations; refresh the manifest from green CI`);
+test('live CI has concurrency-2 timings for at least 95% of viewer test files (#10279)', () => {
+  const measured = files.filter((file) => Object.hasOwn(manifest.concurrentSeconds ?? {}, file)).length;
+  const required = Math.ceil(files.length * 0.95);
+  assert.ok(files.length >= MIN_VIEWER_FILES, `expected the real viewer suite, got ${files.length} files`);
+  assert.ok(measured >= required,
+    `${measured}/${files.length} current files have concurrency-2 timings; need ${required}. Refresh with ` +
+    'node scripts/refresh-viewer-test-durations.mjs --concurrent-run <id> from a green full run with all timing artifacts');
 });
 
-test('the REAL test files are partitioned: each runs in exactly one of the 16 shards, none is empty', () => {
-  // Anti-vacuity: an empty walk or an empty manifest would partition trivially.
-  assert.ok(files.length >= 2000, `expected the real viewer suite, got ${files.length} files`);
-  assert.ok(Object.keys(manifest.seconds).length >= 2000, 'expected the committed manifest to be populated');
+test('serial rollback has positive timings for at least 1,000 current viewer test files (#10279)', () => {
+  // Keep a rollback inventory floor independent of parallel suite growth.
+  // Counting only positive timings for current files excludes stale or zero-filled entries.
+  const measured = files.filter((file) => manifest.seconds[file] > 0);
+  assert.ok(measured.length >= MIN_VIEWER_FILES,
+    `${measured.length}/${files.length} current files have positive serial timings; refresh with ` +
+    'node scripts/refresh-viewer-test-durations.mjs --run <id> from a dedicated full serial run');
+});
+
+// 14 is the previous CI matrix (rollback); 16 a spare layout.
+const layouts = [[SHARDS, '2'], [SHARDS, ''], [14, '2'], [16, '']];
+
+test('the real test files form an exact partition in the current and rollback layouts', () => {
+  // Anti-vacuity: an empty walk would partition trivially.
+  assert.ok(files.length >= MIN_VIEWER_FILES, `expected the real viewer suite, got ${files.length} files`);
   assert.equal(manifest.shards, SHARDS, 'the manifest must be packed for the CI matrix size');
-  const seen = new Map();
-  for (let s = 0; s < SHARDS; s++) {
-    const mine = selectShard(files, manifest, s, SHARDS);
-    assert.ok(mine.length > 0, `shard ${s} is empty`);
-    for (const f of mine) {
-      assert.ok(!seen.has(f), `${f} runs in shard ${seen.get(f)} AND shard ${s}`);
-      seen.set(f, s);
+  for (const [count, concurrency] of layouts) {
+    const layout = { ...manifest, shards: count };
+    const seen = new Map();
+    for (let shard = 0; shard < count; shard++) {
+      const mine = selectShard(files, layout, shard, count, concurrency);
+      assert.ok(mine.length > 0, `shard ${shard}/${count} is empty`);
+      for (const file of mine) {
+        assert.ok(!seen.has(file), `${file} runs in shard ${seen.get(file)} AND shard ${shard} of ${count}`);
+        seen.set(file, shard);
+      }
     }
+    assert.deepEqual([...seen.keys()].sort(), files, `the ${count}-shard layout misses a test file`);
   }
-  assert.deepEqual([...seen.keys()].sort(), files, 'some test file runs in no shard');
 });
 
-test('the packing balances the measured load to within one file of the mean (LPT bound)', () => {
-  const packed = packManifest(manifest.seconds, SHARDS);
-  const load = new Array(SHARDS).fill(0);
-  for (const [f, s] of packed) load[s] += manifest.seconds[f];
-  const total = load.reduce((a, b) => a + b, 0);
-  const largest = Math.max(...Object.values(manifest.seconds));
-  assert.ok(Math.max(...load) <= total / SHARDS + largest + 1e-9, `max shard ${Math.max(...load)}s, mean ${total / SHARDS}s`);
-  // And it actually beats the hash it replaces on the same measurements.
-  const hashLoad = new Array(SHARDS).fill(0);
-  for (const f of Object.keys(manifest.seconds)) hashLoad[pathHash(f) % SHARDS] += manifest.seconds[f];
-  assert.ok(Math.max(...load) < Math.max(...hashLoad), 'packing must lower the slowest shard');
+for (const [count, concurrency] of layouts) {
+  const mode = concurrency === '2' ? 'concurrency 2' : 'serial';
+  test(`${count} shards at ${mode} satisfy the LPT bound and beat the path hash`, () => {
+    const weights = concurrency === '2' ? manifest.concurrentSeconds : manifest.seconds;
+    assert.ok(weights, `expected timings for ${mode}`);
+    // The LPT bound uses the full table, including entries kept for assignment stability.
+    const packed = assignShards(Object.keys(weights), { ...manifest, shards: count }, count, concurrency);
+    const load = new Array(count).fill(0);
+    const hashLoad = new Array(count).fill(0);
+    for (const [file, shard] of packed) {
+      load[shard] += weights[file];
+      hashLoad[pathHash(file) % count] += weights[file];
+    }
+    const mean = load.reduce((a, b) => a + b, 0) / count;
+    const max = Math.max(...load);
+    const largest = Math.max(...Object.values(weights));
+    assert.ok(max <= mean + largest + 1e-9, `max shard ${max}s, mean ${mean}s`);
+    assert.ok(max < Math.max(...hashLoad), 'packing must lower the slowest shard');
+  });
+}
+
+test('two-way concurrency packs the concurrent weights and serial execution keeps the original assignment', () => {
+  const fixture = {
+    shards: 2,
+    seconds: { a: 10, b: 9, c: 6, d: 5, e: 3 },
+    concurrentSeconds: { a: 20, b: 4.5, c: 3, d: 10, e: 6 },
+  };
+  const paths = Object.keys(fixture.seconds);
+  assert.deepEqual([...assignShards(paths, fixture, 2, '2')], [
+    ['a', 0], ['b', 1], ['c', 0], ['d', 1], ['e', 1],
+  ]);
+  assert.deepEqual([...assignShards(paths, fixture, 2, '')], [
+    ['a', 0], ['b', 1], ['c', 1], ['d', 0], ['e', 0],
+  ]);
 });
 
 test('the hash fallback is bit-for-bit the awk selector it replaces, over every real path', () => {
@@ -135,6 +176,7 @@ function cli(input, env) {
   const clean = { ...process.env };
   delete clean.TEST_SHARDS;
   delete clean.TEST_SHARD;
+  delete clean.VIEWER_TEST_CONCURRENCY;
   return spawnSync(process.execPath, [SCRIPT], { input, encoding: 'utf8', env: { ...clean, ...env } });
 }
 
@@ -144,30 +186,35 @@ test('CLI: without TEST_SHARDS every file is printed (a local `pnpm test` runs e
   assert.deepEqual(r.stdout.trim().split('\n'), files);
 });
 
-test('CLI: the 16 shards together print every real file exactly once', () => {
+test('CLI: all CI shards together print every real file exactly once', () => {
   const all = [];
   for (let s = 0; s < SHARDS; s++) {
-    const r = cli(files.join('\n') + '\n', { TEST_SHARDS: String(SHARDS), TEST_SHARD: String(s) });
+    const r = cli(files.join('\n') + '\n', {
+      TEST_SHARDS: String(SHARDS), TEST_SHARD: String(s), VIEWER_TEST_CONCURRENCY: '2',
+    });
     assert.equal(r.status, 0, r.stderr);
-    all.push(...r.stdout.trim().split('\n'));
+    const selected = r.stdout.trim().split('\n');
+    assert.deepEqual(selected, selectShard(files, manifest, s, SHARDS, '2'));
+    all.push(...selected);
   }
   assert.deepEqual(all.sort(), files);
 });
 
 test('CLI: refuses an out-of-range shard and an empty selection instead of printing nothing', () => {
-  for (const env of [{ TEST_SHARDS: '16', TEST_SHARD: '16' }, { TEST_SHARDS: '0' }, { TEST_SHARDS: '16', TEST_SHARD: 'x' }]) {
+  const count = String(SHARDS);
+  for (const env of [{ TEST_SHARDS: count, TEST_SHARD: count }, { TEST_SHARDS: '0' }, { TEST_SHARDS: count, TEST_SHARD: 'x' }]) {
     const r = cli(files.join('\n') + '\n', env);
     assert.equal(r.status, 1, `expected refusal for ${JSON.stringify(env)}`);
     assert.equal(r.stdout, '');
   }
   const empty = cli('', {});
   assert.equal(empty.status, 1);
-  assert.match(empty.stderr, /selected no test files/);
+  assert.match(empty.stderr, /selected no test files/); // @source-text-assertion-ok subject is the spawned CLI's stderr, not a source file
 });
 
 test('a malformed manifest is refused, naming the problem', () => {
   assert.throws(() => parseManifest('{"src/a.test.ts": 3}'), /shards/);
-  assert.throws(() => parseManifest('{"shards": 16, "seconds": {"src/a.test.ts": -1}}'), /src\/a\.test\.ts/);
+  assert.throws(() => parseManifest('{"shards": 2, "seconds": {"src/a.test.ts": -1}}'), /src\/a\.test\.ts/);
   assert.deepEqual(parseManifest('{"shards": 2, "seconds": {}}'), { shards: 2, seconds: {} });
   assert.deepEqual(assignShards(['src/x.test.ts'], EMPTY_MANIFEST, 4).get('src/x.test.ts'), pathHash('src/x.test.ts') % 4);
 });
@@ -201,4 +248,52 @@ test('attribution: titles map to files in order, a lingering process is charged 
   assert.equal(Object.values(s).reduce((x, y) => x + y, 0), res.wall);
   assert.equal(res.wall, 47);
   assert.ok(declaredTitles(sources[0]).some((d) => d instanceof RegExp && d.test('alpha 7 two')));
+});
+
+// ------------------------------------ VIEWER_TEST_CONCURRENCY in the gate
+
+test("apps/viewer's test script bounds VIEWER_TEST_CONCURRENCY: only 2 changes anything", (t) => {
+  // apps/viewer's real `test` script, with `tsx` replaced by a stub that prints its argv.
+  const stubDir = mkdtempSync(join(tmpdir(), 'viewer-concurrency-'));
+  t.after(() => rmSync(stubDir, { recursive: true, force: true }));
+  writeFileSync(join(stubDir, 'tsx'), '#!/bin/sh\nprintf "%s\\n" "$@"\n');
+  chmodSync(join(stubDir, 'tsx'), 0o755);
+  const script = JSON.parse(readFileSync(join(VIEWER, 'package.json'), 'utf8')).scripts.test;
+  const { VIEWER_TEST_CONCURRENCY: _drop, ...baseEnv } = process.env;
+  const concurrencyArgs = (extraEnv) => {
+    const r = spawnSync('sh', ['-c', script], {
+      cwd: VIEWER,
+      encoding: 'utf8',
+      env: { ...baseEnv, PATH: `${stubDir}:${baseEnv.PATH}`, TEST_SHARDS: '', TEST_SHARD: '', TEST_PATTERN: '', ...extraEnv },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.split('\n').filter((a) => a.startsWith('--test-concurrency=')); // @source-text-assertion-ok filters the argv a stub tsx received, not a source file
+  };
+  // 4 is what raced #3060's fixture; 3 is unmeasured. Both stay at 1.
+  for (const [v, want] of [[undefined, '1'], ['', '1'], ['1', '1'], ['2', '2'], ['3', '1'], ['4', '1'], ['5', '1'], ['8', '1'], [' 2', '1'], ['2 ', '1'], ['two', '1'], ['0', '1'], ['-1', '1'], ['2;rm', '1']]) {
+    const env = v === undefined ? {} : { VIEWER_TEST_CONCURRENCY: v };
+    assert.deepEqual(concurrencyArgs(env), [`--test-concurrency=${want}`], JSON.stringify(v));
+  }
+});
+
+test('the viewer gate uses the concurrency variable and the same duration-packed shards for tests and retries', async () => {
+  const { parse } = await import('yaml');
+  const viewerJob = parse(readFileSync(join(ROOT, '.github/workflows/test.yml'), 'utf8')).jobs['viewer-tests'];
+  const env = viewerJob.steps.find((s) => s.id === 'viewer_tests').env;
+  // GitHub Actions expressions, compared as written.
+  // eslint-disable-next-line no-template-curly-in-string
+  assert.equal(env.VIEWER_TEST_CONCURRENCY, '${{ vars.VIEWER_TEST_CONCURRENCY }}');
+  // eslint-disable-next-line no-template-curly-in-string
+  assert.equal(viewerJob['timeout-minutes'], "${{ vars.VIEWER_TEST_CONCURRENCY == '2' && 25 || 35 }}");
+  const { shards } = manifest;
+  assert.deepEqual(viewerJob.strategy.matrix.shard, Array.from({ length: shards }, (_, shard) => shard));
+  const retryEnv = viewerJob.steps.find((s) => s.id === 'viewer_retry').env;
+  assert.equal(env.TEST_SHARDS, String(shards));
+  assert.equal(retryEnv.TEST_SHARDS, env.TEST_SHARDS);
+  assert.equal(retryEnv.TEST_SHARD, env.TEST_SHARD);
+  assert.equal(retryEnv.VIEWER_TEST_CONCURRENCY, env.VIEWER_TEST_CONCURRENCY);
+  // upload-artifact refuses a name two matrix shards share.
+  const artifact = viewerJob.steps.find((s) => s.name === 'Upload the retry record');
+  // eslint-disable-next-line no-template-curly-in-string
+  assert.equal(artifact.with.name, 'shard-retry-viewer-${{ matrix.shard }}');
 });

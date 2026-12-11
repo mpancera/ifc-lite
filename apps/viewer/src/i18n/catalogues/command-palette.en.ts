@@ -17,7 +17,7 @@ import type { TranslationValue } from '../types';
  *    `SCRIPT_TEMPLATES`, user-authored automation content, not UI copy.
  *  - Tour entries (`tour:*`) — the label wraps `tour.title` from
  *    `TOUR_REGISTRY`; only the "Tour: " wrapper and the "{minutes} min"
- *    detail are catalogued here, the title itself is registry content.
+ *    detail are catalogued here, the registry resolves the title through the shared tours catalogue.
  *  - Extension-contributed entries (`ext:*`) — `payload.title`, sourced
  *    from the extension registry at runtime, not a literal in this repo.
  *  - Built-in panel rows resolve their names from the workspace panel registry
@@ -76,6 +76,7 @@ export const commandPaletteEn = {
   "commandPalette.paths.settings.display": "Settings Display → navigation preset Default Navisworks Trackpad, SpaceMouse, performance statistics",
   "commandPalette.paths.settings.performance": "Settings Performance → worker overrides, workers tier, reset overrides; kernel only in supported builds",
   "commandPalette.paths.settings.collaboration": "Settings Collaboration → display name, save name",
+  "commandPalette.paths.settings.feature-flags": "Settings Feature Flags → OCI Registry",
   "commandPalette.paths.settings.privacy": "Settings → Privacy → analytics consent, local action log export and clear, personal prompt overlay",
   "commandPalette.paths.measure": "Measure toolbar → Distance Polyline Angle Radius Point; Angle → points edges faces; Geo XYZ → geographic reference",
   "commandPalette.paths.measurePanel": "Measurements panel → List Point Qty Centreline; List → clear all confirmation; Point → coordinates reference offset; Qty → selection quantities area volume weight",
@@ -133,6 +134,7 @@ export const commandPaletteEn = {
   'commandPalette.availability.reopen': 'Reopen the file from disk; the cached copy is no longer available',
   'commandPalette.availability.editor': 'Requires editor access',
   'commandPalette.availability.feature': 'Unavailable in this configuration',
+  'commandPalette.availability.noTransparency': 'No element is transparent.',
   'commandPalette.availability.selection': 'Select elements in the viewer first',
   'commandPalette.availability.entity': 'Select an IFC entity first',
   'commandPalette.availability.ifc': 'Load a model with IFC data first',
@@ -171,6 +173,7 @@ export const commandPaletteEn = {
   // ── Tools ──
   'commandPalette.tool.select.label': 'Select',
   'commandPalette.tool.walk.label': 'Walk',
+  'commandPalette.tool.walkFromPoint.label': 'Walk from a point',
   'commandPalette.tool.reposition.label': 'Reposition models',
   'commandPalette.tool.measure.label': 'Measure',
   'commandPalette.tool.section.label': 'Section',
@@ -203,6 +206,13 @@ export const commandPaletteEn = {
   'commandPalette.vis.structuralView.label': 'Cycle analytical / physical / both models',
   'commandPalette.vis.structuralGlyphs.label': 'Supports & loads',
   'commandPalette.vis.resetColors.label': 'Reset Colors',
+  'commandPalette.vis.transparent.label': 'Toggle transparency of selection',
+  'commandPalette.vis.opacity.10.label': 'Set selection opacity to 10%',
+  'commandPalette.vis.opacity.30.label': 'Set selection opacity to 30%',
+  'commandPalette.vis.opacity.50.label': 'Set selection opacity to 50%',
+  'commandPalette.vis.opacity.70.label': 'Set selection opacity to 70%',
+  'commandPalette.vis.opacity.90.label': 'Set selection opacity to 90%',
+  'commandPalette.vis.resetTransparency.label': 'Reset transparency',
 
   // ── Panels ──
   'commandPalette.panel.chat.label': 'AI Chat',
@@ -231,8 +241,6 @@ export const commandPaletteEn = {
   'commandPalette.pref.theme.label': 'Theme',
   "commandPalette.search.inline.label": "Quick search",
   "commandPalette.search.inline.aliases": "inline recent queries history clear filters next previous cycle",
-  "commandPalette.pref.colorful.label": "Colorful theme",
-  "commandPalette.pref.colorful.aliases": "colorful colour rainbow theme appearance on off",
   'commandPalette.pref.tooltips.label': 'Hover Tooltips',
   'commandPalette.pref.hoverOutline.label': 'Hover Outline',
   'commandPalette.pref.settings.label': 'Settings…',

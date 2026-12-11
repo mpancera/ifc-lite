@@ -2,10 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 import { useViewerStore } from '@/store';
+import { hasUnboundedStreamingModel } from '@/store/unboundedStreaming';
 import { isCaptureModel } from '@/lib/export/capture-export';
 import type { FederatedModel } from '@/store/types';
 import { exportCheckpoint } from './exports-common';
-import { compositionOwners } from '../main-viewer-host';
 import type { ViewerOperationContext } from './contract';
 import { invalidInput, stale, unavailable } from './refusals';
 type NativeExportTarget = Pick<FederatedModel, 'id' | 'name' | 'ifcDataStore' | 'geometryResult' | 'sourceFile' | 'schemaVersion' | 'idOffset' | 'maxExpressId'>;
@@ -15,20 +15,11 @@ export function nativeExportTarget(id: string): NativeExportTarget {
     id, name: 'Current Model', ifcDataStore: s.ifcDataStore, geometryResult: s.geometryResult, schemaVersion: s.ifcDataStore?.schemaVersion ?? 'IFC4', sourceFile: undefined, idOffset: 0, maxExpressId: 0,
   };
   const model = s.models.get(id);
+  if (model?.isUnboundedStreaming || hasUnboundedStreamingModel(s.models)) {
+    throw unavailable('Model export is unavailable in read-only unbounded streaming mode.');
+  }
   if (!model || isCaptureModel(model)) throw invalidInput('unknown-target', 'Choose one existing exportable model; Gaussian captures are excluded by the native export registry.');
-  refuseComposedLayer(id);
   return model;
-}
-/**
- * A composed IFCX layer shares its composition's store: exporting it would write the whole composition under the
- * layer's id, without the edits keyed to the owner (#10695).
- */
-export function refuseComposedLayer(id: string, modelIds?: readonly string[]): void {
-  const s = useViewerStore.getState(), owner = compositionOwners([...s.models], s).get(id);
-  if (!owner) return;
-  const fix = !modelIds ? `Pass target_model_id '${owner}' instead.`
-    : modelIds.includes(owner) ? `Drop '${id}' from model_ids; '${owner}' already covers it.` : `List '${owner}' in model_ids in its place.`;
-  throw invalidInput('wrong-target', `Model '${s.models.get(id)?.name ?? id}' is one layer of a composed model. ${fix}`);
 }
 export function nativeStepTarget(id: string) {
   const model = nativeExportTarget(id);
@@ -36,8 +27,8 @@ export function nativeStepTarget(id: string) {
   return { ...model, sourceFile: model.sourceFile };
 }
 /** Extend the common source guard with the current-view inputs these formats consume. */
-export function nativeExportGuard(c: ViewerOperationContext, modelIds: readonly string[]) {
-  const check = exportCheckpoint(c, modelIds); const s = useViewerStore.getState();
+export function nativeExportGuard(c: ViewerOperationContext, modelIds: readonly string[], allowUnboundedStreaming = false) {
+  const check = exportCheckpoint(c, modelIds, allowUnboundedStreaming); const s = useViewerStore.getState();
   return () => {
     c.signal?.throwIfAborted(); check(); const now = useViewerStore.getState();
     if (now.models.size !== s.models.size || now.collabRoomId !== s.collabRoomId

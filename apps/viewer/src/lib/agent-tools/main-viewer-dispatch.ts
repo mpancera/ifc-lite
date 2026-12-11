@@ -10,7 +10,8 @@
  * This module is loaded by the local agent connection, off the eager viewer path.
  */
 
-import { ToolErrorCode, ToolExecutionError } from '@ifc-lite/mcp/browser';
+import { invalidInput } from './operations/refusals.js';
+import { ToolErrorCode, ToolExecutionError, validateInput } from '@ifc-lite/mcp/browser';
 import { isAbortError } from '@/lib/runs/abort';
 import { LEGACY_MODEL_ID, LEGACY_MUTATION_MODEL_ID } from '@/sdk/adapters/model-compat';
 import { CATALOG } from '@/components/mcp/data';
@@ -76,8 +77,7 @@ function modelIds(models: ModelHandle[]): string {
 }
 
 /**
- * The model a call is about: the one `model_id` names, or the only loaded one
- * (the layers of a composition count once, as their owner).
+ * The model a call is about: the one `model_id` names, or the only loaded one.
  * With several models loaded and no `model_id`, the call is refused with the
  * ids to choose from rather than guessing (the viewer's active model is UI
  * state, not something the agent can see).
@@ -102,14 +102,11 @@ export function resolveModel(host: ToolHost, args: Record<string, unknown>): Mod
       details: { modelIds: models.map((model) => model.id) },
     });
   }
-  // Layers of one composition are one model, so a composed file alone in the
-  // viewer still counts as "the only model".
-  const answering = models.filter((model) => model.status !== 'composed-layer');
-  if (answering.length === 1) return answering[0];
+  if (models.length === 1) return models[0];
   throw new ToolExecutionError({
     code: ToolErrorCode.MODEL_REQUIRED,
-    message: `${answering.length} models are loaded; pass model_id to pick one: ${modelIds(answering)}.`,
-    details: { modelIds: answering.map((model) => model.id) },
+    message: `${models.length} models are loaded; pass model_id to pick one: ${modelIds(models)}.`,
+    details: { modelIds: models.map((model) => model.id) },
     hint: 'Call model_list for the ids and names.',
   });
 }
@@ -123,10 +120,6 @@ const STATUS_MESSAGES: Record<Exclude<ModelHandle['status'], 'ready'>, (model: M
     'Reopen the file in the viewer without server processing to use this tool.',
   ],
   'no-step-source': (m, tool) => [`Model '${m.name}' was not loaded from an IFC STEP file (e.g. IFCX), so ${tool} cannot read it.`],
-  'composed-layer': (m) => [
-    `Model '${m.name}' is one layer of a composed model; the composition answers as model '${m.composedInto}'.`,
-    `Pass model_id '${m.composedInto}' instead.`,
-  ],
 };
 
 const STORE_IS_ENOUGH = new Set<ModelHandle['status']>(['ready', 'server-partial', 'no-step-source']);
@@ -144,7 +137,7 @@ export function usableModel(model: ModelHandle, needs: Exclude<ToolNeeds, 'none'
   throw new ToolExecutionError({
     code: ToolErrorCode.UNSUPPORTED_OPERATION,
     message,
-    details: { modelId: model.id, status, ...(model.composedInto ? { composedInto: model.composedInto } : {}) },
+    details: { modelId: model.id, status },
     ...(hint ? { hint } : {}),
   });
 }
@@ -248,6 +241,7 @@ export async function dispatchMainViewerTool(
       throw new ToolExecutionError({ code: ToolErrorCode.INVALID_INPUT, message: 'Tool arguments must be a JSON object.' });
     }
     const input = (args ?? {}) as Record<string, unknown>;
+    await assertAdvertisedInput(toolName, input);
     assertDispatchActive(ctx.signal);
     if (tool.needs === 'none') {
       const out = await untilAborted(tool.run(host, input, { signal: ctx.signal, canEdit: ctx.canEdit, commitState, claimDelivery }), ctx.signal, () => commitState.committed || commitState.committing === true);
@@ -281,4 +275,23 @@ export async function dispatchMainViewerTool(
       errorCode: ToolErrorCode.INTERNAL_ERROR,
     };
   }
+}
+
+/**
+ * Refuse arguments that break the schema this tab advertised, before any
+ * handler runs. The MCP server leaves `pattern` and `oneOf` in a tab schema to
+ * the tab (it will not run a tab's regex), so they are enforced here, with
+ * the server's own validator. Loaded lazily: the definitions module imports
+ * this one.
+ */
+async function assertAdvertisedInput(toolName: string, input: Record<string, unknown>): Promise<void> {
+  const { mainViewerInputSchema } = await import('./main-viewer-tool-definitions.js');
+  const schema = mainViewerInputSchema(toolName);
+  if (!schema) throw new ToolExecutionError({ code: ToolErrorCode.UNSUPPORTED_OPERATION, message: `Tool ${toolName} is unavailable.` });
+  // A spread is an object type, which carries the implicit index signature JsonSchema asks for.
+  const validation = validateInput({ ...schema }, input);
+  if (validation.valid) return;
+  throw invalidInput('invalid-value',
+    `Input validation failed for ${toolName}: ${validation.errors.slice(0, 3).map((e) => `${e.path}: ${e.message}`).join('; ')}`,
+    { errors: validation.errors });
 }

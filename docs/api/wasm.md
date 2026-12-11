@@ -24,6 +24,30 @@ flowchart LR
     Bindings --> Geo
 ```
 
+## Compact LOD normals
+
+When compact geometry is enabled, `MeshCollection.encodeCompact(cellSize, format)` returns a
+`CompactBatch`. Its `lodNormals` getter copies three f32 components per welded
+vertex in record order. Each referenced vertex carries the lexicographically
+smallest authored normal among its referenced source corners. LOD1 clustering
+uses this value to break position ties.
+
+Full-detail records (format 2, the only one `encodeCompact` writes) carry one
+authored corner normal per vertex, oct-encoded, not a welded sum. Its low bit is
+the orientation mode: set, the triangles that vertex leads take that normal alone
+(flat); clear, they interpolate their corners' normals (smooth). Each triangle's
+first index leads it, and corner order is kept. Smooth corners weld only with
+corners that store the same normal, and a flat triangle whose first corner's
+shared vertex cannot lead gets a vertex of its own. Mask the low bit before
+decoding the normal. Batches from this format expose `normalModes`; payloads
+without it hold the older welded-sum records.
+
+Every row is written at lattice level 10 (2^-10 m), the lattice the renderer's
+quantized batches use. A mesh too wide for its level-10 window, or one the 1 mm
+lattice collapses or crumples, is refused and keeps its f32 arrays. Older
+encoders wrote such meshes at level 9 or levels 11 to 14, and consumers still
+read those rows.
+
 ## Symbolic extraction errors and raw ABI migration
 
 `IfcAPI.parseSymbolicRepresentations(content)` and
@@ -66,12 +90,31 @@ import init, { IfcAPI } from '@ifc-lite/wasm';
 // Initialize WASM
 await init();
 
-// Or with custom URL
-await init('/path/to/ifc-lite_bg.wasm');
+// Or with a custom URL (pass an object; a bare string still works but
+// wasm-bindgen logs a deprecation warning)
+await init({ module_or_path: '/path/to/ifc-lite_bg.wasm' });
+
+// Or synchronously, from bytes or a compiled module you already hold
+// initSync({ module: wasmBytes });
 
 // Create API instance
 const api = new IfcAPI();
 ```
+
+## IFCX parametric slice evaluation
+
+In a worker, initialize the evaluator from `@ifc-lite/wasm/ifcx-param` and call
+`evaluateIfcxParamSlice(definitionJson, valuesJson, profile)`. The evaluator uses
+ifcx-param 0.3.0. Pass stored input values as a JSON object with quantities in
+SI units. The profile is an array of representation names. The evaluator
+includes `Body` automatically.
+
+An `ok` result includes the source hash, evaluation records and baked children.
+Each child has a name, node path, output digest, flat `Float64Array` positions
+in the occurrence frame, and flat `Uint32Array` triangle indices. The two mesh
+buffers can be transferred to the host with `postMessage`. Other outcomes are
+`load-error`, `evaluation-error` and `pending`, with a diagnostic message and
+the upstream error code and field path when available.
 
 ## IfcAPI Class
 
@@ -231,7 +274,7 @@ exportGlbFromMeshes(/* flattened MeshData buffers */, worldMatrix?: Float64Array
 exportObj(content, includeNormals, hidden, isolated): Uint8Array;
 exportKmzFromMeshes(
   positions, normals, indices, vertexCounts, indexCounts, colors, origins,
-  latitude, longitude, altitude, xAxisAbscissa?, xAxisOrdinate?, name?, altitudeMode?
+  latitude, longitude, altitude, xAxisAbscissa, xAxisOrdinate, name, altitudeMode?  // x-axis args accept undefined; name is required
 ): Uint8Array;
 exportCsv(content, mode, delimiter, includeProperties): Uint8Array;
 exportJson(content, pretty, includeProperties, includeQuantities): Uint8Array;
@@ -245,7 +288,8 @@ exportDfjson(content, name): string;  // Dragonfly DFJSON text, not bytes
 
 **Example:**
 ```typescript
-const obj = api.exportObj(ifcContent, true, new Uint32Array(), new Uint32Array());
+// isolated = undefined: no isolation filter. An empty Uint32Array exports nothing.
+const obj = api.exportObj(ifcContent, true, new Uint32Array(), undefined);
 const hbjson = api.exportHbjson(ifcContent, 'my_model');
 const dfjson = api.exportDfjson(ifcContent, 'my_model');
 ```
@@ -395,7 +439,7 @@ clearPrePassCache(): void;
 
 The global instance plan is opt-in; nothing changes until it is installed.
 
-- `setGlobalKeyPlanning(true)` makes the streaming pre-pass plan repeated content. Before the first dispatch it emits a `global-key-plan` event (`keys`, `plannedJobs`). From then on every `jobs` event carries a `planIndex` column, one entry per job, with `0xffffffff` for an unplanned job.
+- `setGlobalKeyPlanning(true)` makes the streaming pre-pass plan repeated content. Before the first dispatch it emits a `global-key-plan` event (`keys`, `plannedJobs`). From then on every `jobs` event carries a `planIndex` column, one entry per job, with `0xffffffff` for an unplanned job. The plan is built in doubling stages so the first wave never waits on hashing the whole model: the first wave is planned from its own keys, and each key keeps the dense plan index it was assigned when its count reached the gate (keys that reach it in the same stage get distinct indices). The `global-key-plan` counts are therefore the first wave's (provisional); a `global-key-plan-complete` event (`keys`, `plannedJobs`, `firstWaveMs`, `planMs`) after the last planned `jobs` event carries the final counts. Type-geometry `jobs` (unplanned, when type geometry is on) may still follow it, so do not treat it as the end of the jobs; `complete` is. `planIndex` is authoritative throughout. A model with more than 200,000 occurrence jobs (type-geometry jobs do not count) is not planned (serial hashing would hold back its dispatch): its jobs are emitted exactly as with key planning off (no plan events, no `planIndex`), and its `prepass-columns` event carries `globalPlanSkipped: 'job-cap'`, so a host leaves the plan unarmed.
 - The `prepass-columns` event always carries `mappedInstanceCounts`, the model-wide `IfcMappedItem` count per `mappedInstancePlan` entry.
 - To install the plan, a worker passes both columns to `setGlobalInstancePlan`, then calls `addGlobalKeyPlan` with each chunk's planned job ids and indices.
 - With the plan installed, `processGeometryBatchPartitioned*` meshes exactly as without it, so flat meshes and geometry fingerprints are unchanged. It instances the planned geometry whatever the batch holds.
@@ -416,6 +460,18 @@ before either, the getter is `undefined`. Prepass/index installation and `setSou
 `clearPrePassCache` preserves it. See [refusal diagnostics](../guide/geometry.md#pipeline-refusal-diagnostics)
 and `rust/wasm-bindings/src/api/pipeline_diagnostics.rs`.
 
+#### Further methods
+
+The `.d.ts` carries more entry points than the sections above describe. Their
+signatures are in `packages/wasm/pkg/ifc-lite.d.ts`:
+
+- Sharded pre-pass over passed bytes: `scanEntityIndexShard`, `resolveStyledItemsShard`, `finalizePrepassStyles` (the byte-taking twins of the `*FromSource` methods above).
+- Sparse source loading: `sparseBegin`, `sparseInstall`, `sparseExpand`, `sparseMarkAbsent`, `sparseSetInverseEdges`, `sparseTakeMisses`, `sparseStats`, `sparseInvalidateDerived`, `sparseReset`, `sparseEnd`, with `processGeometryBatchSparse`, `processGeometryBatchPartitionedSparse` and `setEmitSparseFacts`.
+- Geometry analysis and editing: `extractSweptDiskDescriptions`, `extrusionDefinitions`, `simplifyMeshes` (returns `SimplifiedMeshes`), `setSkipVoids`.
+- Planning: `planMapConversionNormalization(content)` and `planSectionExport(content, planesJson, trim)`, each returning JSON text.
+- Export: `exportHbjsonWithStats(content, name)` and `exportLandXmlTerrain(content, productIds, options)`.
+- LandXML: `parseLandXmlSourceBytes`, `parseLandXmlSourceBytesWithOptions`, `parseLandXmlTinBytes`, `createLandXmlTinStreamSession` (returns a `LandXmlTinStreamSession`), `inspectLandXmlAlignmentAtDistance`, `probeLandXmlAlignmentAtDistance` and `probeLandXmlAlignmentAtStation`.
+
 #### Getters
 
 ```typescript
@@ -425,7 +481,46 @@ readonly is_ready: boolean; // true once the API is initialized
 
 ### Other Exported Classes
 
-Beyond `IfcAPI` and the mesh types below, the module exports `ClashSession` / `ClashRunResult` (native clash detection over ingested mesh buffers), `GridAxisCollection` / `GridAxisJs` (parsed grid axes), `ProfileCollection` / `ProfileEntryJs`, `PartitionedBatch`, `MeshOutlineJs`, `SpacePlateHandle` (interactive room-layout topology), `Contours2D` and `ScanOutlineJs` (see below), and the `Symbolic*` classes (`SymbolicRepresentationCollection`, `SymbolicPolyline`, `SymbolicCircle`, `SymbolicText`, `SymbolicFillArea`). See `packages/wasm/pkg/ifc-lite.d.ts` for their full definitions.
+Beyond `IfcAPI` and the mesh types below, the module exports `ClashSession` / `ClashRunResult` (native clash detection over ingested mesh buffers), `ClashChunkWorker` (paged broad-phase and bounded chunk narrow-phase worker, see below), `GridAxisCollection` / `GridAxisJs` (parsed grid axes), `ProfileCollection` / `ProfileEntryJs`, `PartitionedBatch`, `MeshOutlineJs`, `SpacePlateHandle` (interactive room-layout topology), `Contours2D` and `ScanOutlineJs` (see below), `CompactBatch` (from `MeshCollection.encodeCompact`), `SimplifiedMeshes`, `LandXmlTinStreamSession` and `AlignmentAxisJs`, and the `Symbolic*` classes (`SymbolicRepresentationCollection`, `SymbolicPolyline`, `SymbolicCircle`, `SymbolicText`, `SymbolicFillArea`). See `packages/wasm/pkg/ifc-lite.d.ts` for their full definitions.
+
+Free functions beside the 2D operations below: `clashIntersectionSolid(positionsA, indicesA, positionsB, indicesB)` (returns `ClashIntersectionSolidJs`), `splitMeshByZones(positions, indices, zones, footprints?, footprintCounts?)` (returns `ZoneSplitJs` with `ZonePieceJs` parts, or `undefined`), `setGeometryProgressCallback(callback?)`, and `get_memory()`.
+
+### ClashChunkWorker
+
+`ClashChunkWorker` executes paged `f64` broad-phase sweeps and bounded narrow-phase chunks with shared instanced prototypes and Belady + soft-budget LRU BVH eviction. Always call `worker.free()` in a `finally` block when done.
+
+- `new ClashChunkWorker(maxBvhBytes)`: creates a worker with soft per-chunk BVH LRU budget `maxBvhBytes` (active pair remains pinned while non-active entries evict).
+- `registerPrototypes(positions: Float32Array, indices: Uint32Array, ranges: Uint32Array)`: registers shared instanced prototypes (`ranges = [count, ...posRanges(2*count), ...idxRanges(2*count)]` as `[offset, len]` pairs; empty buffers clear prototypes and release scratch). Throws on truncated or out-of-bounds ranges.
+- `broadInit(aabbsF64: Float64Array, packed: Uint32Array, margin: number)`: initializes a resumable broad-phase cursor over 6-float `f64` AABBs. `packed = [objLen, aLen, bLen, hasGroupB, maxPairs, ...objIds, ...groupA, ...groupB]` (`maxPairs = 0xffffffff` for uncapped; `[0, 0, 0, 0, 0]` clears the cursor). Throws on truncated headers/bodies, non-6-aligned `aabbsF64`, or short non-empty `objIds`.
+- `broadNextPage(pageLimit: number): Uint32Array`: returns `[startOrdinal, accepted, dropped, doneU32, a0, b0, ...]` (`doneU32 === 1` when exhausted, after which the cursor clears automatically).
+- `runChunk(flatPositions: Float32Array, flatIndices: Uint32Array, packed: Uint32Array, instMat3: Float32Array, instOrigins: Float64Array, tolerance: number, clearance: number): Uint32Array`: evaluates one bounded chunk.
+  - `packed = [posRLen, idxRLen, instLen, elemLen, pairLen, flags, ...posR, ...idxR, ...instProtoIds, ...elemSlots, ...pairA, ...pairB, ...origPairIdx]`.
+  - `flags`: bit 0 = `isSelfRule`, bit 1 = `mode` (`0` hard, `1` clearance), bit 2 = `reportTouch`.
+  - `elemSlots`: bit 31 (`0x80000000`) marks an instanced slot; low 31 bits index either flat `(posR, idxR)` or `(instProtoIds, instMat3, instOrigins)`.
+  - Return metadata: `[activePairs, invalidElements, hitCount, origIdx0, statusAndKind0, ...]` where `statusAndKind = status | (distanceKind << 8)`.
+- `takeChunkFloats(): Float64Array`: consumes and clears the companion float payload staged by the preceding `runChunk` call (**single-consumption**: each hit occupies 11 doubles `[distance, depthFloorOrNaN, px, py, pz, minX, minY, minZ, maxX, maxY, maxZ]`; calling a second time before the next `runChunk` returns an empty `Float64Array`).
+
+```typescript
+import init, { ClashChunkWorker } from '@ifc-lite/wasm';
+
+await init();
+const worker = new ClashChunkWorker(24 * 1024 * 1024);
+try {
+  const pos = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1]);
+  const idx = new Uint32Array([0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5]);
+  worker.registerPrototypes(pos, idx, new Uint32Array([1, 0, pos.length, 0, idx.length]));
+  worker.broadInit(new Float64Array([0, 0, 0, 1, 1, 1, 0.5, 0, 0, 1.5, 1, 1]), new Uint32Array([0, 2, 0, 0, 0xffffffff, 0, 1]), 0.002);
+  const page = worker.broadNextPage(1024);
+  if (page[1] > 0) {
+    const packed = new Uint32Array([2, 2, 1, 2, 1, 1, 0, pos.length, 0, idx.length, 0, 0, 0x80000000, 0, 1, 0]);
+    const meta = worker.runChunk(pos, idx, packed, new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), new Float64Array([0.5, 0, 0]), 0.002, 0);
+    const floats = worker.takeChunkFloats(); // 11 doubles per hit (meta[2]); second call returns []
+    console.log({ hits: meta[2], distance: floats[0], depthFloor: floats[1] });
+  }
+} finally {
+  worker.free();
+}
+```
 
 `SymbolicFillArea.geometryItemId` optionally identifies an unambiguous direct
 fill item in a single flat representation. Match it together with the owning
@@ -532,6 +627,7 @@ class MeshCollection {
   readonly length: number;
   get(index: number): MeshDataJs | undefined;      // clones (non-destructive)
   takeMesh(index: number): MeshDataJs | undefined; // moves out (read-once, faster)
+  encodeCompact(cellSize: number, format?: number): CompactBatch; // encodes eligible meshes and empties their vertex arrays; encodes nothing unless format is the record format this build writes (authored corner normals + lead bit, see mesh_compact.rs RECORD_FORMAT) and cellSize is within [2^-9, 32] m
   hasRtcOffset(): boolean;
   readonly rtcOffsetX: number;
   readonly rtcOffsetY: number;
@@ -646,6 +742,10 @@ class MeshDataJs {
   readonly vertexCount: number;
   readonly triangleCount: number;
   readonly geometryClass: number;     // 0 = occurrence, 1 = orphan type, 2 = instanced type
+  readonly geometryItemId: number | undefined; // source IfcRepresentationItem; never set with materialId
+  readonly materialId: number | undefined;     // IfcMaterial layer sliced
+  readonly metallic: number | undefined;       // authored metallic, when present
+  readonly roughness: number | undefined;      // authored roughness, when present
 
   // Optional capture of the local frame (undefined when not captured)
   readonly localBounds: Float32Array | undefined;   // object-space AABB [minX..maxZ]
@@ -658,7 +758,9 @@ class MeshDataJs {
   readonly textureHeight: number;
   readonly textureRepeatS: boolean;
   readonly textureRepeatT: boolean;
-  readonly shadingColor: Float32Array | undefined;  // authored SurfaceColour, when distinct
+  readonly textureId: number;         // IfcSurfaceTexture express id; 0 when untextured
+  readonly textureUrl: string | undefined; // IfcImageTexture.URLReference for the host to resolve
+  readonly shadingColor: Float32Array | undefined;  // authored DiffuseColour RGB, only when it differs from SurfaceColour
 }
 ```
 
@@ -678,11 +780,13 @@ type PrePassEvent =
   // `geometry-parallel.ts`).
   | { type: 'entity-index'; ids: Uint32Array; starts: Uint32Array; lengths: Uint32Array }
   | { type: 'styles'; styleIds: Uint32Array; styleColors: Uint8Array; voidKeys: Uint32Array; voidCounts: Uint32Array; voidValues: Uint32Array }
-  | { type: 'prepass-columns'; referencedRepmaps: Uint32Array; instantiatedTypeIds: Uint32Array; mappedInstancePlan: Uint32Array; mappedInstanceCounts: Uint32Array; mliElementIds: Uint32Array }
-  | { type: 'global-key-plan'; keys: number; plannedJobs: number };   // only under setGlobalKeyPlanning(true)
+  | { type: 'prepass-columns'; referencedRepmaps: Uint32Array; instantiatedTypeIds: Uint32Array; mappedInstancePlan: Uint32Array; mappedInstanceCounts: Uint32Array; mliElementIds: Uint32Array; globalPlanSkipped?: 'job-cap' }   // globalPlanSkipped: key planning requested past the job cap
+  | { type: 'global-key-plan'; keys: number; plannedJobs: number }    // only under setGlobalKeyPlanning(true): before the first `jobs`, the first wave's counts
+  | { type: 'global-key-plan-complete'; keys: number; plannedJobs: number; firstWaveMs: number; planMs: number }   // only under setGlobalKeyPlanning(true): after the last planned `jobs`, the final counts
+  | { type: 'sparse-facts'; preamble: Uint8Array; inverseTargets: Uint32Array; inverseReferrers: Uint32Array; unsupported?: string };   // after entity-index, only under setEmitSparseFacts(true); `unsupported` names why the file needs the whole-file path
 ```
 
-The auxiliary events (`entity-index`, `styles`, `prepass-columns`, and `global-key-plan` when key planning is on) carry the scanned entity index, style colours, and pre-pass column data. Type the callback against the full union above so exhaustive handling does not silently miss them.
+The auxiliary events (`entity-index`, `styles`, `prepass-columns`, `global-key-plan` and `global-key-plan-complete` when key planning is on, and `sparse-facts` when `setEmitSparseFacts(true)` is set) carry the scanned entity index, style colours, and pre-pass column data. Type the callback against the full union above so exhaustive handling does not silently miss them.
 
 ## Error Handling
 
@@ -690,7 +794,7 @@ WASM functions surface failures as standard JavaScript `Error` objects (a Rust `
 
 ```typescript
 try {
-  const glb = api.exportGlb(content, true, new Uint32Array(), new Uint32Array(), '');
+  const glb = api.exportGlb(content, true, new Uint32Array(), undefined, '');
 } catch (error) {
   if (error instanceof Error) {
     console.error('Export error:', error.message);
@@ -765,16 +869,31 @@ bash scripts/build-wasm.sh
 # packages/wasm/pkg/ifc-lite.js
 # packages/wasm/pkg/ifc-lite_bg.wasm
 # packages/wasm/pkg/ifc-lite.d.ts
+# packages/wasm/pkg/snippets/   (imported by ifc-lite.js; deploy it too, see packages/wasm/README.md)
 ```
 
-### Build Targets
+### Bundles
 
-| Target | Output | Use Case |
-|--------|--------|----------|
-| `web` | ES modules | Modern browsers |
-| `bundler` | CommonJS | Webpack/Rollup |
-| `nodejs` | Node.js | Server-side |
-| `no-modules` | Global | Script tag |
+Every bundle is built with `wasm-pack --target web` (ES modules). The script
+does not build the `bundler`, `nodejs` or `no-modules` targets.
+
+| Bundle | Output directory | When it is built |
+|--------|------------------|------------------|
+| Default engine | `packages/wasm/pkg/` | Always |
+| Geometry core (`@ifc-lite/wasm/core`) | `packages/wasm/pkg-core/` | `BUILD_CORE=1` (set by the release workflow) |
+| Threaded (atomics + shared memory) | `packages/wasm/pkg-threaded/` | `BUILD_THREADED=1` |
+| Retained browser executor (`@ifc-lite/wasm/retained`) | `packages/wasm/pkg-retained/` | `BUILD_RETAINED=1` |
+| Diff (`@ifc-lite/wasm/diff`) | `packages/wasm/pkg-diff/` | Always (separate crate `rust/diff-wasm`) |
+| Rhino scene (`@ifc-lite/wasm/rhino`) | `packages/wasm/pkg-rhino/` | Always (separate crate `rust/rhino-wasm`) |
+| GeoParquet (`@ifc-lite/wasm/geoparquet`) | `packages/wasm/pkg-geoparquet/` | Always (separate crate `rust/geoparquet-wasm`) |
+| Semantic rules (`@ifc-lite/wasm/semantic`) | `packages/wasm/pkg-semantic/` | Always (separate crate `rust/semantic-wasm`, fuel-metered & memory-capped) |
+| IFCX parameter slice (`@ifc-lite/wasm/ifcx-param`) | `packages/wasm/pkg-ifcx-param/` | Always (`rust/wasm-bindings` with `--no-default-features --features ifcx-param-slice`) |
+
+The published `@ifc-lite/wasm/retained` subpath ships only the loader
+(`retained.js`) and its types, not the engine. Build `pkg-retained` with
+`BUILD_RETAINED=1 scripts/build-wasm.sh`, deploy its `ifc-lite.js`,
+`ifc-lite_bg.wasm` and `snippets/` with your app, and pass that URL to
+`loadRetainedEngine({ moduleUrl })`.
 
 
 ### Streaming prepass source fingerprints

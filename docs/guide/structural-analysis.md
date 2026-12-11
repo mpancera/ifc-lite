@@ -13,7 +13,8 @@ next measurement.
 ## Read and inspect
 
 Open an IFC in the viewer. Select an analytical member or its linked physical element
-in the model tree or viewport and inspect its Structural properties card.
+in the model tree or viewport and inspect its **Structural Analysis** card in
+the properties panel.
 For a member, related rows list connections, activities and analysis models.
 Counterpart rows let you select the linked physical or analytical object.
 The card is read-only. The ledger's card probes are still unwritten; a readable
@@ -26,8 +27,19 @@ reinforcement lists and optional shear ratio retain the file's values. A result
 referenced by a load configuration also appears on the owning activity's card;
 it can be inspected directly by its model-local express id.
 
+Analytical members are drawn from their topology. A curve member is a 10 cm
+square tube along its edge, its sides facing the member's local y and z axes:
+z follows `Axis`, projected square to the edge. Without a usable `Axis` (IFC2X3
+has none) z starts as the member placement's Z, or its X for a vertical
+member, and is carried along a curved edge without twisting. A surface member
+with a `Thickness` is a slab of that thickness centred on its face; without
+one it is the bare face. Cross-section profiles and eccentricities are not
+drawn.
+
 Supports and loads appear as clickable glyphs when their geometry and values
-can be resolved. Use **Supports & loads** in the command palette to toggle them.
+can be resolved. Use **Supports & loads** in the command palette to toggle them. The palette's
+**Structural view: both models**, **Structural view: analytical model only** and
+**Structural view: physical model only** commands switch which model is shown.
 All load groups are shown together; there is no load-case selector. Reaction
 records can be read but do not have result glyphs. Curve and surface supports
 and some load forms still have gaps, as the render column records. See
@@ -42,7 +54,7 @@ ifc-lite structural model.ifc --json > structural.json
 
 The default output counts collections. JSON contains `analysisModels`,
 `members`, `connections`, `loads` (actions with resolved `appliedLoad` values),
-`loadGroups` (including cases), `reactions`, `resultGroups` and `links`.
+`loadGroups` (including cases), `reactions`, `resultGroups`, `reinforcementAreas` and `links`.
 Each link has a model-local `structuralItemId` and `physicalElementId`.
 Records retain the parser read model's field names. Absent values stay absent;
 the command adds no parsing or engineering inference. `hasStructural` reports

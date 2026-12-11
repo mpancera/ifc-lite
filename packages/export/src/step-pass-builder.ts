@@ -32,7 +32,7 @@ import { buildStepHeader } from './step-header.js';
 import { Ifc2x3SlotFill } from './schema-converter-ifc2x3-slots.js';
 import { Ifc4SlotCheck } from './schema-converter-ifc4-slots.js';
 import { EnumReconciliation } from './schema-converter-enums.js';
-import { documentLinksApply } from './schema-converter-document-links.js';
+import { editedTimeScale } from './schema-project-time-unit.js';
 import { SourceRecords } from './schema-converter-structural-source.js';
 import { downgradesMaterial } from './schema-converter-material-referent.js';
 import { effectiveCreatedRecord } from './effective-source-record.js';
@@ -40,6 +40,9 @@ import { readStepSlots } from './step-argument-parser.js';
 import { applySourceLineMutations } from './step-attribute-mutations.js';
 import { computeWithheldRefIds } from './schema-untranslatable.js';
 import { StyleFlatten } from './schema-style-flatten.js';
+import { prepareSourceConversion } from './step-pass-source-conversion.js';
+
+import { createRetypedAssignmentFilter } from './step-retype-type-link.js';
 
 /**
  * Everything the pass literal reads that is not its own field.
@@ -88,6 +91,10 @@ export function buildExportPass(input: PassBuildInput): ExportPass {
     converting,
     sourceHeader,
     schemaToken,
+    omittedTypeAssignments: new Set(),
+    filterRetypedAssignment: applyMutations && mutationView?.getTypeMutations?.().size
+      ? createRetypedAssignmentFilter(sourceSchema, effective, dataStore.source)
+      : undefined,
     overlayActive: !!mutationView && applyMutations,
 
     // Built once entity counts are known, so the provenance item can report the
@@ -331,21 +338,12 @@ export function buildExportPass(input: PassBuildInput): ExportPass {
     georeferencingWarnings: [],
     slotFill: new Ifc2x3SlotFill(),
     ifc4Slots: new Ifc4SlotCheck(),
-    enums: new EnumReconciliation(true, [dataStore]),
+    enums: new EnumReconciliation(true),
     withheldRefIds: computeWithheldRefIds(dataStore, schema, effective),
     styleFlatten: StyleFlatten.fromStore(dataStore, sourceSchema, schema),
   };
-  // Structural and document-link prepasses read source types and references, so only an unedited full export arms them.
-  // The schema pair is tested first (the document pairs include the structural ones): no other export reads the options here.
-  if (documentLinksApply(sourceSchema, schema) && (!mutationView || !applyMutations) && !options.visibleOnly && !options.deltaOnly
-    && !options.subsetEntityIds && !excludeGeometry && options.includeRelationships !== false) {
-    const source = new SourceRecords(dataStore);
-    const pair = (sourceSchema === 'IFC2X3' && schema === 'IFC4') || (sourceSchema === 'IFC4' && schema === 'IFC2X3');
-    if (pair) pass.enums.structural.fromStore(dataStore, sourceSchema, schema, source);
-    pass.enums.documents.fromSource(source, sourceSchema, schema); // #10846
-  } else if (sourceSchema === 'IFC2X3' && schema === 'IFC4') {
-    pass.enums.structural.deferredVarying = { includeRelationships: options.includeRelationships !== false };
-  }
+  pass.enums.forms.durations.upgradeScale = () => editedTimeScale(dataStore, pass.overlayActive ? mutationView : null, effective);
+  prepareSourceConversion(pass, dataStore, options, excludeGeometry);
   // #10763: what a downgraded IfcMaterialProperties.Material names, from the records this export
   // writes: the effective types (retypes, deletions, overlay-created records), each record's slots as
   // written (a source one with its edits, a created one as authored), read at conversion, after the

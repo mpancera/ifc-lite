@@ -29,7 +29,9 @@ use rustc_hash::FxHashMap;
 use std::collections::HashSet;
 use std::time::Duration;
 
+mod door_topology;
 mod frame;
+use door_topology::collect_door_topology;
 use frame::placement_phase;
 
 /// Wall-clock windows of the phases before the geometry pass.
@@ -61,6 +63,7 @@ pub(super) struct Facts {
     pub(super) _rel_defines_spans: Vec<(usize, usize)>,
     pub(super) router: GeometryRouter,
     pub(super) material_layers: Option<std::sync::Arc<ifc_lite_geometry::MaterialLayerIndex>>,
+    pub(super) has_texture_maps: Option<bool>,
 }
 
 /// The inputs of the geometry pass.
@@ -99,6 +102,7 @@ struct Scanned<'c> {
     defer_style_updates: bool,
     prepass: ResolvedPrepass,
     omitted_type_records: Vec<u32>,
+    has_texture_maps: Option<bool>,
 }
 
 pub(super) fn resolve<'c>(
@@ -132,15 +136,6 @@ pub(super) fn resolve<'c>(
 
     let (skipped_entity_ids, filtered_void_index) = filter_phase(req, &mut scanned);
     let schema_version = detect_schema_version(content).to_string();
-    let geometry_entity_count = scanned.jobs.len();
-    tracing::info!(target: "ifc_lite_processing::processor",
-        total_entities = scanned.total_entities,
-        geometry_entities = geometry_entity_count,
-        voids = scanned.prepass.void_index.len(),
-        schema_version = %schema_version,
-        "Entity scanning complete"
-    );
-
     let unit_scales = unit_phase(content, &mut scanned);
     if let Some(quick) = scanned.quick.take() {
         let length_unit_scale = unit_scales.geometry_length_scale();
@@ -161,9 +156,39 @@ pub(super) fn resolve<'c>(
             &mut scanned.decoder,
         ))
     });
+    // Spatial probes and refused units need the original list of geometry
+    // records as evidence, even when none will be meshed. Skip the optional
+    // bounds prepass on wasm32 so the browser engine stays under its raw-byte
+    // bundle ratchet; door topology outputs remain identical.
+    let filter_nearby = cfg!(not(target_arch = "wasm32"))
+        && req.door_topology
+        && !req.spatial_topology
+        && unit_scales.length_unit_refused.is_none();
+    if req.door_topology && !filter_nearby {
+        collect_door_topology(content, &mut scanned, sink, None, req.spatial_topology);
+    }
+    let mut geometry_entity_count = scanned.jobs.len();
     let refused_unit_jobs = diagnostics::refuse_jobs_for_unit(&unit_scales, &mut scanned.jobs);
     let (router, site_transform, building_transform, frame) =
         placement_phase(content, req, sink, &mut scanned, &unit_scales);
+    if filter_nearby {
+        collect_door_topology(content, &mut scanned, sink, Some((&router, &frame)), false);
+        geometry_entity_count = scanned.jobs.len();
+    }
+    tracing::info!(target: "ifc_lite_processing::processor",
+        total_entities = scanned.total_entities,
+        geometry_entities = geometry_entity_count,
+        voids = scanned.prepass.void_index.len(),
+        schema_version = %schema_version,
+        "Entity scanning complete"
+    );
+
+    if req.features.model_structure {
+        let s = &mut scanned;
+        let materials = &s.spans.rel_associates_material;
+        let structure = super::model_structure::collect(content, &s.entity_index, materials, &mut s.decoder, &router, &unit_scales);
+        sink.on_model_structure(structure);
+    }
     let preprocess_time = mark(Mark::PreprocessEnd, preprocess_start.elapsed());
     preprocess_span.record("phase_ms", preprocess_time.as_millis() as u64);
     drop(preprocess_span);
@@ -179,17 +204,9 @@ pub(super) fn resolve<'c>(
 
     let total_entities = scanned.total_entities;
     let Scanned {
-        decoder,
-        entity_index,
-        jobs,
-        spans,
-        layers,
-        georef_candidates,
-        rel_defines_spans,
-        mapped_item_plan,
-        defer_style_updates,
-        mut prepass,
-        ..
+        decoder, entity_index, jobs, spans, layers, georef_candidates,
+        rel_defines_spans, mapped_item_plan, defer_style_updates,
+        mut prepass, has_texture_maps, ..
     } = scanned;
     Resolved {
         geometry_style_index: std::mem::take(&mut prepass.geometry_style_index),
@@ -218,6 +235,7 @@ pub(super) fn resolve<'c>(
             _rel_defines_spans: rel_defines_spans,
             router,
             material_layers,
+            has_texture_maps,
         },
         decoder,
         entity_index,
@@ -236,21 +254,15 @@ pub(super) fn resolve<'c>(
 /// fills and the #845 aggregate void propagation: the code the browser
 /// pre-passes run too.
 fn scan_phase<'c>(content: &'c [u8], req: &ProcessingRequest) -> Scanned<'c> {
-    // The entity index (expressId -> byte span) is built INLINE in the scan
-    // loop rather than in a separate `build_entity_index` pass, so the file is
-    // walked once. A caller that injected an index reuses it and skips the
-    // inline build. `decode_at` during the scan needs no index (it parses local
-    // bytes), so the scan-phase decoder starts index-less; the completed index
-    // is installed before the first ref-resolving call (`resolve_prepass`).
-    let provided_index = req.entity_index.clone();
-    let building_index = provided_index.is_none();
-    let mut inline_index = IndexBuilder::new(content.len(), building_index);
-    let mut decoder = match &provided_index {
-        // geometry pre-pass: strict reals (#7678)
-        Some(idx) => EntityDecoder::with_arc_index(content, idx.clone()).with_strict_reals(),
-        None => EntityDecoder::new(content).with_strict_reals(),
-    };
-    tracing::debug!(target: "ifc_lite_processing::processor", "Entity index will be built inline during the scan");
+    // Reuse an injected index, or build and install one during the scan.
+    let provided_index = req.entity_index.clone().map(ProcessingIndex::hash);
+    let inline_index = provided_index.is_none().then(|| IndexBuilder::new(content.len()));
+    // Geometry pre-pass: strict reals (#7678).
+    let mut decoder = provided_index.as_ref()
+        .map_or_else(|| EntityDecoder::new(content), |index| index.decoder(content))
+        .with_strict_reals();
+    let (scanned, built_index) = scan::scan_entities(content, req, &mut decoder, inline_index);
+    let entity_index = provided_index.or(built_index).expect("scan has an entity index");
 
     let scan::ScanOutput {
         entity_jobs,
@@ -265,33 +277,19 @@ fn scan_phase<'c>(content: &'c [u8], req: &ProcessingRequest) -> Scanned<'c> {
         site_entity_pos,
         building_entity_pos,
         omitted_type_records,
-    } = scan::scan_entities(
-        content,
-        req,
-        &mut decoder,
-        &mut inline_index,
-        building_index,
-    );
+        has_texture_maps,
+    } = scanned;
 
     let defer_style_updates = req.batching.fast_first
         && req.opening_filter == OpeningFilterMode::Default
         && !req.features.presentation_layers;
 
-    // The inline index is now complete, identical to `build_entity_index` over
-    // the same scanner.
-    let entity_index = match provided_index {
-        Some(idx) => ProcessingIndex::hash(idx),
-        None => inline_index.finish(),
-    };
-    entity_index.install(&mut decoder);
-
-    let prepass = crate::prepass::resolve_prepass(
-        &prepass_spans,
+    let mut prepass_spans = prepass_spans;
+    let prepass = crate::prepass_styled::resolve_prepass_native(
+        &mut prepass_spans,
         &mut decoder,
-        crate::prepass::ResolveOptions {
-            collect_indexed_colour_full: true,
-            defer_attached_styles: defer_style_updates,
-        },
+        defer_style_updates,
+        || entity_index.decoder(content).with_strict_reals(),
     );
     Scanned {
         decoder,
@@ -310,6 +308,7 @@ fn scan_phase<'c>(content: &'c [u8], req: &ProcessingRequest) -> Scanned<'c> {
         defer_style_updates,
         prepass,
         omitted_type_records,
+        has_texture_maps,
     }
 }
 

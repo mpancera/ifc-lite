@@ -7,12 +7,12 @@ import { useFederatedGeometry } from './useFederatedGeometry';
 import { useFilteredGeometry } from './useFilteredGeometry';
 import { withTypeHidden } from './type-hidden-index.js';
 import { modelIndices } from '@/lib/model-placement/model-indices';
-import { Suspense, useMemo, useRef, useState, useCallback, useEffect, useSyncExternalStore } from 'react';
+import { Suspense, useMemo, useRef, useState, useCallback, useEffect } from 'react';
 import { lazyChunk } from '@/lib/lazy-chunk';
 import { createPortal } from 'react-dom';
 import { useLevelDisplayEffect } from '@/hooks/useLevelDisplayEffect';
 import { useAuthoredGridOverlay } from './useAuthoredGridOverlay';
-import { ingestDxfFiles, splitDxfFiles } from '@/hooks/ingest/dxfIngest';
+import { ingestDxfFilesLazily, isDxfFileName, splitDxfFiles } from '@/hooks/ingest/dxfSniff';
 import { Viewport } from './Viewport';
 import { useWindowFileDrop } from './useWindowFileDrop';
 import { ViewportOverlays } from './ViewportOverlays';
@@ -23,30 +23,33 @@ import { ViewportLoadErrorCard } from './ViewportLoadErrorCard';
 import { useTranslation } from '@/i18n';
 import { MergeLayersBanner } from './MergeLayersBanner';
 import { GeometryModeBanner } from './GeometryModeBanner';
-import { LandXmlUnitsRefusalPrompt } from './LandXmlUnitsRefusalPrompt';
+import { UnboundedStreamingBanner } from './UnboundedStreamingBanner';
 import { retainedKernel } from '@ifc-lite/viewer-retained';
 import { LandXmlAssumptionRefusalPromptSlot } from './LandXmlGeorefAssumptionsLazy';
+import { HudChip } from '@/components/viewport-ui/hud/HudChip';
+import { HudItem } from '@/components/viewport-ui/hud/HudItem';
+import { Spinner } from '@/components/ui/spinner';
 import { VisibilityChips } from '@/components/viewport-ui/hud/VisibilityChips';
 import { ToolOverlays } from './ToolOverlays';
-import { ZoneOverlay, ZoneAssignmentSyncMount } from './tools/ZoneOverlay';
 // Fork: overlay autosave, the 2D plan view mode and the space graph overlay.
 import { OverlayAutosaveMount } from './OverlayAutosaveMount';
-import { PlanView } from './PlanView';
 import { useSpaceGraphOverlay } from '@/hooks/useSpaceGraphOverlay';
 import { buildSpaceKindIndex, spaceKindIndexFor } from '@/store/spaceKind';
 import { resolveEntityPredefinedType } from '@ifc-lite/rules';
-import { AnnotationLayer } from './annotations/AnnotationLayer';
-import { CollabPresenceLayer } from './CollabPresenceLayer';
-import { MeasurementSceneLayer } from './scene/MeasurementSceneLayer';
-import { BasepointOverlay } from './BasepointOverlay';
 import { StructuralGlyphLayer } from './structural/StructuralGlyphLayer';
-import { SceneOverlayRoot } from '@/components/viewport-ui/scene';
+import { SceneOverlayRoot } from '@/components/viewport-ui/scene/SceneOverlayRoot';
 import { DrawingRuntimeHost } from './drawing/DrawingRuntimeHost';
-import { BCFOverlay } from './bcf/BCFOverlay';
-import { CesiumOverlay } from './CesiumOverlay';
-import { CesiumPlacementGizmo } from './placement/CesiumPlacementGizmo';
-import { useSolarEnvironment } from '@/hooks/useSolarEnvironment';
-import { useSolarSweep } from '@/hooks/useSolarSweep';
+import {
+  AnnotationLayerHost,
+  BasepointOverlayHost,
+  CesiumPlacementGizmoHost,
+  CollabPresenceLayerHost,
+  LandXmlUnitsRefusalPromptHost,
+  MeasurementSceneLayerHost,
+  ZoneAssignmentSyncHost,
+  ZoneOverlayHost,
+} from './ViewportLazyHosts';
+import { SolarStudyHost } from './ViewportRendererLazyHosts';
 import { getViewerStoreApi, useViewerStore, LiveViewerScope } from '@/store';
 import { isMeshTypeVisible } from '@/store/typeVisibilityFilter';
 import { useRetypedClasses } from '@/hooks/useViewerSelectors';
@@ -69,7 +72,7 @@ import {
   type SourceDownloadEvent,
   type SourceDownloadItem,
 } from '@/services/sources/source-host';
-import { useOptionalSourceHost } from '@/services/sources/SourceHostProvider';
+import { ensureBuiltInSourceProviders, useOptionalSourceHost } from '@/services/sources/source-host-context';
 import { recordDownloadedSourceFile } from '@/lib/sources/persistence';
 import { sanitizeModelFilename } from '@/lib/export/download';
 import { enqueueSourceLoad } from '@/lib/sources/loadQueue';
@@ -98,6 +101,11 @@ const ScanDetectionOverlay = lazyChunk(() => import('./useScanDetectionOverlay')
     return { default: () => null };
   }));
 
+// Fork: the plan view pulls drawing code that must stay out of the startup chunks.
+const PlanView = lazyChunk(() => import('./PlanView').then(({ PlanView }) => ({ default: PlanView })));
+const BCFOverlay = lazyChunk(() => import('./bcf/BCFOverlay').then(({ BCFOverlay }) => ({ default: BCFOverlay })));
+const CesiumOverlay = lazyChunk(() => import('./CesiumOverlay').then(({ CesiumOverlay }) => ({ default: CesiumOverlay })));
+
 /** The viewport takes an edit's geometry in the edit's own task, so it reads live state (#10535). */
 export function ViewportContainer() {
   return <LiveViewerScope><ViewportContainerLive /></LiveViewerScope>;
@@ -113,6 +121,7 @@ function ViewportContainerLive() {
   useSpaceGraphOverlay();
   // Scan-to-BIM detections under review (#6894): a lazy host, mounted only while a run exists.
   const scanRunActive = useViewerStore((s) => s.scanDetectionRun !== null);
+  const planViewMode = useViewerStore((s) => s.viewMode);
 
   const { loadFile, loading, clearAllModels, loadFilesSequentially, addModel } = useIfc();
   // Resolves a source provider's display title for toasts; null outside the
@@ -138,6 +147,12 @@ function ViewportContainerLive() {
   const mutationVersion = useViewerStore((s) => s.mutationVersion);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [showTroubleshooting, setShowTroubleshooting] = useState(false);
+  const [prewarmFailed, setPrewarmFailed] = useState(false);
+  const [activeRendererFailed, setActiveRendererFailed] = useState(false);
+  const onRendererHealthChange = useCallback((status: 'ready' | 'prewarm-failed' | 'active-failed') => {
+    if (status === 'prewarm-failed') setPrewarmFailed(true);
+    setActiveRendererFailed(status === 'active-failed');
+  }, []);
   const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>(getRecentFiles); // seeded: a fresh visit lists past opens
   const { webgpu, guard: guardWebGpu } = useWebGpuOpenGuard();
   // `webGpuBannerBlurb` is a plain function, not a component — pass this
@@ -147,18 +162,10 @@ function ViewportContainerLive() {
   const { t } = useTranslation();
 
   const viewerStoreApi = getViewerStoreApi();
-  const viewportStoreState = useSyncExternalStore(
-    viewerStoreApi.subscribe,
-    viewerStoreApi.getState,
-    viewerStoreApi.getState,
-  );
-
-  const {
-    geometryResult,
-    ifcDataStore,
-    models,
-    geometryContentVersion,
-  } = viewportStoreState;
+  const geometryResult = useViewerStore((s) => s.geometryResult);
+  const ifcDataStore = useViewerStore((s) => s.ifcDataStore);
+  const models = useViewerStore((s) => s.models);
+  const geometryContentVersion = useViewerStore((s) => s.geometryContentVersion);
   const storeModels = models;
 
   // Multi-model: create mapping from modelId to modelIndex (stable order)
@@ -293,11 +300,7 @@ function ViewportContainerLive() {
       mapConversion: preview ? { ...sourceGeoref.mapConversion, ...preview } : sourceGeoref.mapConversion };
   }, [sourceGeoref, projectionKind, cesiumPlacementDraft, cesiumPlacementDraftModelId]);
 
-  // Feed the solar study's sun position into the WebGPU lighting environment
-  // (viewer-space sun direction + panel readout when Cesium is off).
-  useSolarEnvironment(georef);
-  // Sweep animation runs here so collapsing/closing the panel doesn't stop it.
-  useSolarSweep();
+  // Solar study environment + sweep run inside SolarStudyHost once solarEnabled turns on.
 
   // Determine whether Cesium button should be visible (model has georef or user added it via mutations).
   // Runs independently of cesiumEnabled so the button appears/disappears reactively.
@@ -411,6 +414,11 @@ function ViewportContainerLive() {
             clearAllModels();
           }
 
+          if (sourceHost) {
+            await ensureBuiltInSourceProviders(sourceHost).catch((error: unknown) => {
+              console.warn('[sources] Failed to load built-in cloud providers for download batch:', error);
+            });
+          }
           for (let i = 0; i < batch.length; i++) {
             const item = batch[i];
             if (!item) continue;
@@ -469,7 +477,7 @@ function ViewportContainerLive() {
     const attempt = () => {
       if (!guardWebGpu(attempt, { replay: 'free' })) return;
       const { dxfFiles, modelFiles: allDropped } = splitDxfFiles(droppedFiles);
-      if (dxfFiles.length > 0) void ingestDxfFiles(dxfFiles);
+      if (dxfFiles.length > 0) ingestDxfFilesLazily(dxfFiles);
       if (allDropped.length === 0) return;
 
       // Keep glTF sidecars beside the document until they are packed into GLB.
@@ -509,7 +517,7 @@ function ViewportContainerLive() {
 
       // DXF reference underlays split off before model routing (issue #1782).
       const { dxfFiles, modelFiles } = splitDxfFiles(files);
-      if (dxfFiles.length > 0) void ingestDxfFiles(dxfFiles);
+      if (dxfFiles.length > 0) ingestDxfFilesLazily(dxfFiles);
 
       // Filter to supported files (IFC, IFCX, GLB). The <input> path yields no
       // live handle, so these models are not refreshable.
@@ -534,8 +542,8 @@ function ViewportContainerLive() {
     const opened = await openIfcFilesWithHandles();
     if (!opened) return;
     // DXF reference underlays split off before model routing (issue #1782).
-    const dxfPicked = opened.filter((o) => o.file.name.toLowerCase().endsWith('.dxf'));
-    if (dxfPicked.length > 0) void ingestDxfFiles(dxfPicked.map((o) => o.file));
+    const dxfPicked = opened.filter((o) => isDxfFileName(o.file.name));
+    if (dxfPicked.length > 0) ingestDxfFilesLazily(dxfPicked.map((o) => o.file));
     const supported = opened.filter((o) => isSupportedFile(o.file) || isModelSidecarFile(o.file));
     if (supported.length === 0) {
       reportFileOpenRejected(opened.map((o) => o.file));
@@ -616,14 +624,74 @@ function ViewportContainerLive() {
   }), [storeModels, geometryResult, sceneGeometry, geometryVersion, mergedPointClouds,
     computedIsolatedIds, hiddenEntities, typeHidden, structuralViewMode, mutationVersion]);
 
-  // Empty state when no file is loaded at all (show starting UI)
-  // But NOT when models are loaded but just hidden - in that case show empty 3D canvas
-  if (!hasLoadedModels && !loading) {
-    return (
-      <div
-        className="relative h-full w-full bg-zinc-50 dark:bg-[#111219] text-zinc-900 dark:text-zinc-50 overflow-hidden"
-        data-viewport
-      >
+  const showEmptyState = !hasLoadedModels && !loading;
+  // Pre-warm WebGPU device, quantized pipelines, and LanePickPass behind the welcome
+  // overlay on confirmed WebGPU browsers so reopening a model never stalls on init.
+  const prewarmViewport = typeof GPUDevice === 'function' && webgpu.supported;
+
+  return (
+    <div
+      className={showEmptyState
+        ? 'relative h-full w-full bg-zinc-50 dark:bg-[#111219] text-zinc-900 dark:text-zinc-50 overflow-hidden'
+        : 'relative h-full w-full bg-zinc-50 overflow-hidden'}
+      data-viewport
+    >
+      {/* Cesium 3D world context overlay — rendered behind the WebGPU canvas (web only) */}
+      {!showEmptyState && cesiumEnabled && georef && (
+        <Suspense fallback={
+          <HudItem region="top-left" order={2}>
+            <HudChip icon={<Spinner size="sm" className="text-muted-foreground" />}>
+              <output>{t('cesiumGeo.overlay.loadingLabel')}</output>
+            </HudChip>
+          </HudItem>
+        }>
+          <CesiumOverlay
+            mapConversion={georef.mapConversion}
+            cameraMapConversion={georef.baseMapConversion}
+            projectedCRS={georef.projectedCRS}
+            coordinateInfo={georef.coordinateInfo}
+            geometryResult={cesiumGeometryResult}
+            computedIsolatedIds={computedIsolatedIds}
+            lengthUnitScale={georef.lengthUnitScale}
+            storeyElevations={georef.storeyElevations}
+          />
+        </Suspense>
+      )}
+      {!showEmptyState && georef?.mapConversion && georef.baseMapConversion && (
+        <CesiumPlacementGizmoHost
+          modelId={georef.sourceModelId}
+          mapConversion={georef.mapConversion}
+          baseMapConversion={georef.baseMapConversion}
+          projectedCRS={georef.projectedCRS}
+          coordinateInfo={georef.coordinateInfo}
+          lengthUnitScale={georef.lengthUnitScale}
+          storeyElevations={georef.storeyElevations}
+        />
+      )}
+      {(!showEmptyState || (prewarmViewport && !prewarmFailed && !activeRendererFailed)) && (
+        <div className={showEmptyState ? 'absolute inset-0 invisible pointer-events-none' : 'h-full w-full'}>
+          <Viewport
+            key={prewarmFailed ? 'retry-after-prewarm' : 'viewport'}
+            prewarming={showEmptyState}
+            onRendererHealthChange={onRendererHealthChange}
+            geometry={sceneGeometry}
+            typeHidden={typeHidden}
+            geometryVersion={geometryVersion}
+            geometryReplacementVersion={geometryReplacementVersion}
+            geometryContentVersion={geometryContentVersion}
+            pointClouds={mergedPointClouds}
+            coordinateInfo={mergedGeometryResult?.coordinateInfo}
+            sectionCoordinateInfo={placedCoordinateInfo}
+            computedIsolatedIds={computedIsolatedIds}
+            modelIdToIndex={modelIdToIndex}
+            cesiumActive={cesiumEnabled && georef !== null}
+            releaseGeometryAfterStream={false}
+            onGeometryReleased={releaseGeometryMemory}
+          />
+        </div>
+      )}
+      {showEmptyState ? (
+        <>
 
         {isFeatureEnabled('files.local') && <input
           ref={fileInputRef}
@@ -690,7 +758,7 @@ function ViewportContainerLive() {
                   {/* Troubleshooting Section */}
                   <button
                     onClick={() => setShowTroubleshooting(!showTroubleshooting)}
-                    className="mt-4 flex items-center gap-2 text-xs font-mono uppercase tracking-wide text-amber-600 hover:text-amber-500 dark:text-amber-400 dark:hover:text-amber-300 transition-colors"
+                    className="mt-4 flex items-center gap-2 text-xs font-mono uppercase tracking-wide text-foreground hover:text-foreground transition-colors"
                   >
                     <ChevronDown className={`h-4 w-4 transition-transform ${showTroubleshooting ? 'rotate-180' : ''}`} />
                     {showTroubleshooting
@@ -718,7 +786,7 @@ function ViewportContainerLive() {
             beyond scroll reach (the logo used to vanish under the toolbar
             on short viewports). Instead an inner min-h-full column centers
             when there is room and grows scrollably from the top when not. */}
-        <div className={`absolute inset-0 z-10 overflow-auto p-4 md:p-8 ${!webgpu.checking && !webgpu.supported ? 'pt-[min(40vh,14rem)] md:pt-[min(40vh,14rem)]' : ''}`}>
+        <div className={`absolute inset-0 z-10 overflow-auto px-4 pb-4 pt-16 md:p-8 ${!webgpu.checking && !webgpu.supported ? 'pt-[min(40vh,14rem)] md:pt-[min(40vh,14rem)]' : ''}`}>
           <div className="min-h-full w-full flex flex-col items-center justify-center">
 
           {/* The start screen — its own modules (#5119) so this file's
@@ -733,16 +801,9 @@ function ViewportContainerLive() {
 
           </div>
         </div>
-        <Toaster variant="absolute" />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className="relative h-full w-full bg-zinc-50 overflow-hidden"
-      data-viewport
-    >
+        </>
+      ) : (
+        <>
       {scanRunActive && <Suspense fallback={null}><ScanDetectionOverlay /></Suspense>}
       {/* Drop overlay for a loaded file - "Add Model"; `status-ok` (tokens, #5504) sets it apart from the plain overlay above. */}
       {isDragging && createPortal(
@@ -760,62 +821,27 @@ function ViewportContainerLive() {
         document.body,
       )}
 
-      {/* Cesium 3D world context overlay — rendered behind the WebGPU canvas (web only) */}
-      {cesiumEnabled && georef && (
-        <CesiumOverlay
-          mapConversion={georef.mapConversion}
-          cameraMapConversion={georef.baseMapConversion}
-          projectedCRS={georef.projectedCRS}
-          coordinateInfo={georef.coordinateInfo}
-          geometryResult={cesiumGeometryResult}
-          computedIsolatedIds={computedIsolatedIds}
-          lengthUnitScale={georef.lengthUnitScale}
-          storeyElevations={georef.storeyElevations}
-        />
-      )}
-      {georef?.mapConversion && georef.baseMapConversion && (
-        <CesiumPlacementGizmo
-          modelId={georef.sourceModelId}
-          mapConversion={georef.mapConversion}
-          baseMapConversion={georef.baseMapConversion}
-          projectedCRS={georef.projectedCRS}
-          coordinateInfo={georef.coordinateInfo}
-          lengthUnitScale={georef.lengthUnitScale}
-          storeyElevations={georef.storeyElevations}
-        />
-      )}
-      <Viewport
-        geometry={sceneGeometry}
-        typeHidden={typeHidden}
-        geometryVersion={geometryVersion}
-        geometryReplacementVersion={geometryReplacementVersion}
-        geometryContentVersion={geometryContentVersion}
-        pointClouds={mergedPointClouds}
-        coordinateInfo={mergedGeometryResult?.coordinateInfo}
-        sectionCoordinateInfo={placedCoordinateInfo}
-        computedIsolatedIds={computedIsolatedIds}
-        modelIdToIndex={modelIdToIndex}
-        cesiumActive={cesiumEnabled && georef !== null}
-        releaseGeometryAfterStream={false}
-        onGeometryReleased={releaseGeometryMemory}
-      />
       {/* Fork: plan mode covers the 3D viewport rather than replacing it, so
           the scene stays loaded and switching back is instant. */}
-      <PlanView
-        mergedGeometry={mergedGeometryResult}
-        computedIsolatedIds={computedIsolatedIds}
-        modelIdToIndex={modelIdToIndex}
-      />
+      {planViewMode === '2d' && (
+        <Suspense fallback={null}>
+          <PlanView
+            mergedGeometry={mergedGeometryResult}
+            computedIsolatedIds={computedIsolatedIds}
+            modelIdToIndex={modelIdToIndex}
+          />
+        </Suspense>
+      )}
       {/* ONE scene-overlay kernel per viewport (#5486, #5511, #5512, was
           two roots until `ToolOverlays` (#5502) consolidated here). */}
       <SceneOverlayRoot>
-        <AnnotationLayer />
-        <CollabPresenceLayer />
-        {bcfOverlayVisible && <BCFOverlay />}
-        <BasepointOverlay />
+        <AnnotationLayerHost />
+        <CollabPresenceLayerHost />
+        {bcfOverlayVisible && <Suspense fallback={null}><BCFOverlay /></Suspense>}
+        <BasepointOverlayHost />
         <StructuralGlyphLayer isolatedIds={computedIsolatedIds} />
-        <ZoneOverlay />
-        <MeasurementSceneLayer />
+        <ZoneOverlayHost />
+        <MeasurementSceneLayerHost />
         <ToolOverlays />
       </SceneOverlayRoot>
       <ViewportOverlays />
@@ -825,18 +851,22 @@ function ViewportContainerLive() {
           model in place (full page reload would drop it — no boot auto-restore). */}
       <MergeLayersBanner onReload={handleGeometrySettingsReload} />
       <GeometryModeBanner onReload={handleGeometrySettingsReload} />
+      <UnboundedStreamingBanner />
       {/* #7955 M2: the retained chip + panel; `null` (nothing) in a default build. */}
       {retainedKernel && <retainedKernel.Chip reload={loadFile} />}
       {/* #5175: offers a retry with a user-chosen linear unit when a LandXML
           load refuses because the source declares no <Units>. */}
-      <LandXmlUnitsRefusalPrompt />
+      <LandXmlUnitsRefusalPromptHost />
       {/* A federated LandXML that would align under an assumption the user can choose. */}
       <LandXmlAssumptionRefusalPromptSlot />
       <VisibilityChips />
       <EmptyVisibilityNotice visible={visibleResultEmpty} />
-      <ZoneAssignmentSyncMount />
+      <ZoneAssignmentSyncHost />
       <OverlayAutosaveMount />
       <DrawingRuntimeHost mergedGeometry={mergedGeometryResult} computedIsolatedIds={computedIsolatedIds} />
+      <SolarStudyHost georef={georef} />
+        </>
+      )}
       <Toaster variant="absolute" />
     </div>
   );

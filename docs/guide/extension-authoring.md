@@ -113,9 +113,19 @@ The manifest is the contract between your bundle and the host. Every field is ha
 | `keybindings` | Keyboard shortcuts bound to a command. |
 | `lenses` | Visualisation presets registered in the lens library. |
 | `exporters` | Custom export formats added to the export menu, the ribbon's Export group and the command palette. The file is named after the active model. |
-| `idsValidators` | Custom IDS rule validators. |
+| `idsValidators` | Reserved custom IDS validator contribution. The viewer currently marks this placement unavailable. |
 | `statusBar` | Items in `statusBar.left` / `statusBar.right`. |
 | `flows` | `.flow.json` graphs shipped with the bundle, listed in the viewer's Flow panel (since #5167 Phase 4.2). Older viewers skip this key and load the rest of the extension. |
+
+#### Checking an IFC model against IDS
+
+A viewer extension command with the `model.read` grant can call
+`await ctx.bim.ids.validate(idsXml)` with IDS XML text generated or supplied by
+the command. The check uses the active model and its pending edits. The report
+contains summary and per-specification counts, plus per-entity details for
+failed checks. A toolbar command can stop its workflow with an error message
+that names the missing data, which the viewer displays in a toast. The check
+leaves the Data validation panel and saved report history untouched.
 
 #### Shipping a flow graph
 
@@ -234,6 +244,12 @@ async function run(ctx) {
 
 The `ctx.bim` API mirrors the `@ifc-lite/sdk` surface. Run `ifc-lite schema` (no args) to dump the full API tree.
 
+Viewer commands can call `await ctx.bim.network.fetch(url, options)` when the
+user granted `network.fetch:<host>`. Use an HTTPS URL for a granted host.
+The response contains `status`, `headers`, `body`, and `truncated`.
+Requests omit browser session credentials, follow the page's CORS rules,
+and reject redirects.
+
 ### What's NOT available
 
 - `globalThis`, `window`, `document`, `navigator`
@@ -256,6 +272,14 @@ async function run(ctx) {
 ```
 
 The host never `await`s a long-running entry — async work runs inside the sandbox's microtask queue, and the runtime returns the Promise to the caller.
+
+### Reading element bounds
+
+A viewer command with `model.read` can use `await ctx.bim.model.bounds(entity)`
+to read an element's world-space axis-aligned box. Pass a query result or
+its `{ modelId, expressId }` reference. The `min` and `max` corners are
+`[x, y, z]` tuples in IFC Z-up metres, including workspace placement.
+The method returns `null` when the element's bounds are unavailable.
 
 ## Widgets
 
@@ -358,7 +382,7 @@ Exits non-zero on any failure; `--bail` stops on first fail.
 In the Extensions panel, click the **Fork** icon on any installed extension row. The host seeds the chat with:
 
 - The full manifest (in an `ifc-extension-manifest` fenced block)
-- Up to 6 bundle files, each capped at 4 KB and fenced with `ifc-extension-code` / `ifc-extension-widget`
+- Up to 6 bundle files, each truncated at 4,000 characters and fenced with `ifc-extension-code` / `ifc-extension-widget`
 - A prompt asking what you want to change
 
 The AI then runs the same authoring loop as a fresh bundle, modifying instead of creating. When you re-install, the Capability Review screen surfaces the diff vs your existing install (new / dropped capabilities are highlighted).
@@ -434,7 +458,7 @@ The signature commits to a canonical hash of the bundle contents + the `signedAt
     The manifest's `entry.commands["x"]` points at a file that isn't in the bundle. Likely you didn't `git add` the file before packing. Run `ext validate` first — it cross-references entries against the bundle's file map.
 
 ??? question "I want to inspect a packed `.iflx` without installing"
-    `ext verify <file>.iflx` prints the manifest, file list, capability list, and signature (if any) without writing anything to the viewer's storage.
+    `ext verify <file>.iflx` unpacks the bundle and prints its `id@version` and signature status (fingerprint and `signedAt` when signed; `--json` for machine output) without writing anything to the viewer's storage. It does not list the files or capabilities; run `ext validate` on the unpacked directory for the manifest checks.
 
 ## Next steps
 

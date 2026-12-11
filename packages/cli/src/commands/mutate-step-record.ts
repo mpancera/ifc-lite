@@ -48,6 +48,7 @@
  */
 
 import { StepTokenizer } from '@ifc-lite/parser';
+import { escapeStepString } from '@ifc-lite/data';
 import { splitTopLevelStepArgs } from './step-args.js';
 
 /**
@@ -169,7 +170,7 @@ export interface AttributeMutationResult {
  */
 export function applyAttributeMutations(
   content: string,
-  mutations: { entity: any; propName: string; value: string }[],
+  mutations: { entity: { ref: { expressId: number } }; propName: string; value: string }[],
   objectTypeEntities: ReadonlySet<string>,
 ): AttributeMutationResult {
   const mutationsByEntity = new Map<number, { propName: string; value: string }[]>();
@@ -285,7 +286,11 @@ export function applyAttributeMutations(
           skipped.push({ expressId: rec.expressId, property: mut.propName, reason: 'not-applicable-to-type', message });
           continue;
         }
-        const escaped = mut.value.replace(/\\/g, '\\\\').replace(/'/g, "''");
+        // The one shared STEP string encoder (`@ifc-lite/data`): doubles `\`
+        // and `'`, and writes everything outside printable ASCII as `\X2\` /
+        // `\X4\` directives so the file stays ASCII, as the property-set path
+        // already did.
+        const escaped = escapeStepString(mut.value);
         args[attrIdx] = `'${escaped}'`;
         applied++;
       } else {

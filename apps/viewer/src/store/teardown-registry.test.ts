@@ -29,6 +29,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
  */
 const PINNED_SESSION_RESET_KEYS: readonly string[] = [
   'activeIfcZoneKey', 'addElementModelId', 'addElementStoreyId', 'doorNumberRoom', 'escapeRouteFailure', 'escapeRouteStart', 'graphHighlight', 'graphStartSystems', 'ifcZoneBrushActive', 'wiringHover', 'wiringSequence', // fork slices: model-derived ids go with the models
+  'groundXrayEnabled', 'groundOpacity', // Discussion #12466 World context session preferences
   'serverPropertiesRuns', // #9538 model-owned optional property polling
   'appearanceReferenceEntry', // #6615 unopened section requests cannot outlive their live model session
   'siteContextAbort', 'siteContextCategories', 'siteContextError', 'siteContextLastChoice', 'siteContextModels', 'siteContextProgress', 'siteContextRequest', 'siteContextStats', // site context: the fetch and its context models belong to the session
@@ -59,6 +60,7 @@ const PINNED_SESSION_RESET_KEYS: readonly string[] = [
   'drawing2DPhase', 'drawing2DProgress', 'drawing2DStatus', 'drawing2DSvgContent',
   'editEnabled', 'editingZone', 'error',
   'expandedTaskGlobalIds', 'ganttPanelVisible', 'generateScheduleDialogOpen',
+  'elementOpacity', // #13179 viewer-only opacity is keyed by the outgoing models' global ids
   'colorPresentationRevision', 'geometryProgress', 'geometryStreamingActive', 'geometryUpdateTick', 'ghostExceptEntities',
   'hiddenEntities', 'hierarchyBasketSelection', 'hoverState',
   'hoveredTaskGlobalId', 'idsActiveEntityId', 'idsActiveSpecificationId', 'idsColorRevision', 'idsError',
@@ -66,7 +68,7 @@ const PINNED_SESSION_RESET_KEYS: readonly string[] = [
   'interactionMode', 'isolatedEntities',
   'landXmlUnitsRefusal', // #5175 LandXML units-refusal retry prompt: dies with the load it belongs to
   'landXmlAssumptionRefusal', // LandXML georef-assumption retry prompt: dies with the load it belongs to
-  'layerDiffBusy', 'layerStack', 'layerStackDiff', 'layerStackPathToId', 'layersPanelVisible',
+  'layerDiffBusy', 'layerStack', 'layerStackDiff', 'layerStackModelId', 'layerStackPathToId', 'layersPanelVisible',
   'lensAppliedColors',
   'lensAppliedHiddenIds', 'lensAutoColorLegend', 'lensColorMap',
   'lensHiddenIds', 'lensPanelVisible', 'lensRuleCounts', 'lensRuleEntityIds',
@@ -123,9 +125,10 @@ const PINNED_ALL_MODELS_CLEARED_KEYS: readonly string[] = [
   'modelTagAssignments', 'modelTagView', // #4215 model tags: assignments and the Models-section view die with the federation, definitions survive
   'modelPlacement', 'repositionNudge', 'repositionOpen', 'placementStaleMeasurements', // #4226 workspace placement lifecycle
   'activeModelId', 'activeStorey', 'basketVisibilityOwned', 'classFilter',
+  'elementOpacity', // #13179 viewer-only opacity is keyed by the outgoing models' global ids
   'contextMenu', 'geometryResult', 'ghostExceptEntities', 'hiddenEntities',
   'hierarchyBasketSelection', 'hoverState', 'ifcDataStore', 'isolatedEntities',
-  'layerDiffBusy', 'layerStack', 'layerStackDiff', 'layerStackPathToId',
+  'layerDiffBusy', 'layerStack', 'layerStackDiff', 'layerStackModelId', 'layerStackPathToId',
   'meshColorBackup', 'models', 'pinboardEntities', 'sceneState', // #5893: every model gone is a new scene too
   'selectedEntities', 'selectedEntitiesSet',
   'selectedEntity', 'selectedEntityId', 'selectedEntityIds', 'selectedLandXmlSource', 'selectedModelId', 'selectedStoreys', 'selectionRevision',
@@ -177,9 +180,10 @@ const PINNED_MODEL_REMOVED_KEYS: readonly string[] = [
   'flowArtifacts', 'flowProgress', 'flowRunWarnings', // #6612 transient run evidence names the outgoing model inputs
   'activeModelId', 'activeStorey', 'annotation2DCursorPos', 'classFilter',
   'cloudAnnotation2DPoints', 'cloudAnnotations2D', 'contextMenu', 'drawing2DDisplayOptions', 'geometryResult',
+  'elementOpacity', // #13179 viewer-only opacity is keyed by the outgoing models' global ids
   'ghostExceptEntities', 'hiddenEntities',
   'hierarchyBasketSelection', 'hoverState', 'ifcDataStore', 'isolatedEntities',
-  'layerDiffBusy', 'layerStack', 'layerStackDiff', 'layerStackPathToId',
+  'layerDiffBusy', 'layerStack', 'layerStackDiff', 'layerStackModelId', 'layerStackPathToId',
   'measure2DCurrent', 'measure2DResults', 'measure2DSnapPoint', 'measure2DStart', 'meshColorBackup', 'models', 'pinboardEntities',
   'pointCloudDeviationStatistics', // #6833 the run measured scan points against the removed model's meshes
   'polygonArea2DPoints', 'polygonArea2DResults',
@@ -220,10 +224,10 @@ function modelRemovedFixture() {
     ifcDataStore: null,
     geometryResult: null,
     mutationViews: new Map(),
-    // #4309: a federated layer stack where entry 'A' is the model being
-    // removed (`LayerStackEntry.id` mirrors the `FederatedModel.id`
-    // `useIfcFederation.ts`'s per-layer `storeAddModel` loop assigns it).
+    // #4309: a federated layer stack composed as model 'A', the model being
+    // removed (`setLayerStack` records it as `layerStackModelId`, #12217).
     layerStack: [{ id: 'A', name: 'a.ifcx' }],
+    layerStackModelId: 'A',
     layerStackPathToId: new Map([['wall-1', 42]]),
     layerStackDiff: { layerId: 'A', diff: { added: [], deleted: [], modified: [] } },
     layerDiffBusy: true,
@@ -243,6 +247,7 @@ function modelRemovedFixture() {
  */
 const PINNED_OWNED_KEYS: readonly string[] = [
   'activeIfcZoneKey', 'addElementModelId', 'addElementStoreyId', 'doorNumberRoom', 'escapeRouteFailure', 'escapeRouteStart', 'graphHighlight', 'graphStartSystems', 'ifcZoneBrushActive', 'wiringHover', 'wiringSequence', // fork slices: model-derived ids go with the models
+  'groundXrayEnabled', 'groundOpacity', // Discussion #12466 World context session preferences
   'serverPropertiesRuns', // #9538 model-owned optional property polling
   'appearanceReferenceEntry', // #6615 unopened section requests cannot outlive their live model session
   'siteContextAbort', 'siteContextCategories', 'siteContextError', 'siteContextLastChoice', 'siteContextModels', 'siteContextProgress', 'siteContextRequest', 'siteContextStats', // site context: the fetch and its context models belong to the session
@@ -276,6 +281,7 @@ const PINNED_OWNED_KEYS: readonly string[] = [
   'editEnabled', 'editingZone', 'error',
   'expandedTaskGlobalIds', 'ganttPanelVisible', 'generateScheduleDialogOpen',
   'colorPresentationRevision', 'geometryProgress', 'geometryResult', 'geometryStreamingActive', 'geometryUpdateTick',
+  'elementOpacity', // #13179 viewer-only opacity is keyed by the outgoing models' global ids
   'ghostExceptEntities', 'hiddenEntities', 'hierarchyBasketSelection',
   'hoverState', 'hoveredTaskGlobalId', 'idsActiveEntityId', 'idsActiveSpecificationId',
   'idsColorRevision', // #6373 report colours' paint-channel claim
@@ -283,7 +289,7 @@ const PINNED_OWNED_KEYS: readonly string[] = [
   'ifcDataStore', 'interactionMode', 'isolatedEntities',
   'landXmlUnitsRefusal', // #5175
   'landXmlAssumptionRefusal',
-  'layerDiffBusy', 'layerStack', 'layerStackDiff', 'layerStackPathToId', 'layersPanelVisible',
+  'layerDiffBusy', 'layerStack', 'layerStackDiff', 'layerStackModelId', 'layerStackPathToId', 'layersPanelVisible',
   'lensAppliedColors',
   'lensAppliedHiddenIds', 'lensAutoColorLegend',
   'lensColorMap', 'lensHiddenIds', 'lensPanelVisible', 'lensRuleCounts', 'lensRuleEntityIds',

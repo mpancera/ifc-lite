@@ -155,7 +155,7 @@ function StubIcon(props: React.SVGProps<SVGSVGElement>) {
   return <svg {...props} />;
 }
 const STUB_ICONS = Object.fromEntries(
-  [...EXPORT_COMMAND_IDS, 'extension'].map((id) => [id, StubIcon]),
+  [...EXPORT_COMMAND_IDS, 'extension', 'more'].map((id) => [id, StubIcon]),
 ) as ExportIconSet;
 
 /** The ribbon's File > Export group. */
@@ -240,7 +240,7 @@ describe('extension exporters are export-registry entries (#1907, #5838)', () =>
     // Argument ORDER is part of the contract: (exporterId, extensionId).
     assert.deepEqual(host.exporterRuns, [{ exporterId: EXPORTER_ID, extensionId: 'ext.alpha' }]);
 
-    const bytes = new TextEncoder().encode('a,b\n1,2\n');
+    const bytes = new TextEncoder().encode('Name,Count\nSală,2\n');
     await act(async () => {
       host.resolvePendingRun(payload, bytes);
     });
@@ -250,7 +250,11 @@ describe('extension exporters are export-registry entries (#1907, #5838)', () =>
     assert.equal(createdBlobs.length, 1);
     assert.equal(anchorClicks[0].href, 'blob:ifc-lite-test-1', 'anchor points at the produced blob');
     assert.equal(createdBlobs[0].type, 'text/csv', 'blob carries the contribution mime type');
-    assert.deepEqual(new Uint8Array(await createdBlobs[0].arrayBuffer()), bytes, 'the exporter bytes reach the download unmodified');
+    assert.deepEqual(
+      new Uint8Array(await createdBlobs[0].arrayBuffer()),
+      new Uint8Array([0xef, 0xbb, 0xbf, ...bytes]),
+      'the CSV download adds exactly one UTF-8 BOM before the original exporter bytes (#11452)',
+    );
     assert.deepEqual(downloadedKinds, ['csv'], 'tour event fires from the download choke point');
   });
 
@@ -267,9 +271,14 @@ describe('extension exporters are export-registry entries (#1907, #5838)', () =>
     });
     assert.deepEqual(host.exporterRuns, [{ exporterId: EXPORTER_ID, extensionId: 'ext.alpha' }]);
     await act(async () => {
-      host.resolvePendingRun(payload, 'x');
+      host.resolvePendingRun(payload, '\uFEFFName\nSală');
     });
     assert.equal(anchorClicks[0]?.download, 'Haus.csv');
+    assert.deepEqual(
+      new Uint8Array(await createdBlobs[0].arrayBuffer()),
+      new TextEncoder().encode('\uFEFFName\nSală'),
+      'an existing BOM is preserved once (#11452)',
+    );
   });
 
   it('same exporter id in two extensions: second button runs the SECOND extension and is the only busy one (#1930)', async () => {
@@ -302,5 +311,70 @@ describe('extension exporters are export-registry entries (#1907, #5838)', () =>
     assert.equal(betaButton.disabled, false);
     assert.equal(anchorClicks.length, 1);
     assert.equal(anchorClicks[0].download, 'Haus.csv');
+  });
+
+  it('#13218 disables extension exporters across ribbon, palette, and direct invocation during unbounded streaming', async () => {
+    const streamed = { ...fixtureModel('streamed-1'), name: 'Tower.ifc', isUnboundedStreaming: true };
+    useViewerStore.setState({
+      ...fixtureModels(streamed),
+      activeModelId: streamed.id,
+    });
+    const host = new StubExtensionHost();
+    const payload = exporterContribution({ name: 'Custom CSV' });
+    registerExporter(host, 'ext.alpha', payload);
+
+    renderRibbon(host);
+    const buttons = extensionControls() as HTMLButtonElement[];
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].disabled, false, 'keeps ribbon button focusable/hoverable so its disabled reason tooltip stays reachable');
+    assert.equal(buttons[0].getAttribute('aria-disabled'), 'true', 'ribbon extension export button is aria-disabled for unbounded streaming');
+    assert.equal(buttons[0].getAttribute('aria-label'), 'Custom CSV', 'keeps the exporter name as accessible name for screen readers');
+    await act(async () => {
+      buttons[0].click();
+    });
+    assert.equal(host.exporterRuns.length, 0);
+
+    mount(host, <PaletteRunnerHarness />);
+    assert.ok(paletteRunner);
+    const [row] = buildExportCommands(paletteRunner.runExport, paletteRunner.extensionExporters).filter((c) => c.id.startsWith('export:ext:'));
+    assert.ok(row);
+    assert.deepEqual(row.availability, { status: 'disabled', reasonKey: 'unboundedStreaming.readOnlyReason' });
+    assert.deepEqual(row.checkAvailability?.(), { status: 'disabled', reasonKey: 'unboundedStreaming.readOnlyReason' });
+    await act(async () => {
+      row.action();
+    });
+    assert.equal(host.exporterRuns.length, 0, 'direct palette invocation refuses without running exporter');
+    assert.equal(anchorClicks.length, 0, 'no file download starts for unbounded streaming');
+  });
+
+  it('#13218 aborts download when an unbounded streaming model loads while an extension export is in flight', async () => {
+    const host = new StubExtensionHost();
+    const payload = exporterContribution({ name: 'In-Flight CSV' });
+    registerExporter(host, 'ext.alpha', payload);
+    renderRibbon(host);
+    const [button] = extensionControls() as HTMLButtonElement[];
+    assert.ok(button);
+
+    await act(async () => {
+      button.click();
+    });
+    assert.deepEqual(host.exporterRuns, [{ exporterId: EXPORTER_ID, extensionId: 'ext.alpha' }]);
+
+    const streamed = { ...fixtureModel('streamed-late'), name: 'Huge.ifc', isUnboundedStreaming: true };
+    act(() => {
+      useViewerStore.setState({
+        ...fixtureModels(streamed),
+        activeModelId: streamed.id,
+      });
+    });
+
+    await act(async () => {
+      host.resolvePendingRun(payload, 'Name\nWall\n');
+    });
+
+    assert.equal(anchorClicks.length, 0, 'must not trigger downloadFile after an unbounded model loads mid-export');
+    assert.equal(createdBlobs.length, 0, 'must not allocate a download blob after an unbounded model loads mid-export');
+    assert.equal(downloadedKinds.length, 0, 'must not emit download event after an unbounded model loads mid-export');
+    assert.equal(button.disabled, false, 'clears busy state after refusing in-flight download');
   });
 });

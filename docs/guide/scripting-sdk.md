@@ -22,7 +22,13 @@ The `bim` object (a `BimContext`) groups its capabilities into namespaces, plus 
 | `bim.structural` | Read-only access to IFC structural analysis data (analysis models, members, connections, activities, load/result groups) |
 | `bim.ids` | IDS validation; `bim.ids.authoring` opens, edits (through grounded operations), lints and writes IDS documents |
 | `bim.bcf` | BCF topics, comments, viewpoints |
+| `bim.style` | Persistent colour: writes `IfcSurfaceStyle` / `IfcStyledItem` into the model so the exported file opens coloured. Headless contexts (CLI, MCP) only; a backend without store access, including the browser viewer's, throws |
 | `bim.files`, `bim.schedule`, `bim.spatial`, `bim.spaces`, `bim.drawing`, `bim.list`, `bim.bsdd`, `bim.events`, `bim.sandbox` | Supporting namespaces (file access, scheduling, spatial ops, space program, 2D drawings, entity tables, bSDD lookups, events, sandboxed sub-scripts) |
+
+With a viewer backend, `await bim.model.bounds(ref)` reads an element's
+axis-aligned world bounds in IFC Z-up metres. The reference identifies the
+owning model and local EXPRESS ID. The method returns `null` when no
+bounds are available.
 
 On top of the namespaces, `BimContext` exposes direct helpers for the hot paths, so you rarely reach into internals: `bim.query()`, `bim.entity(ref)`, `bim.properties(ref)`, `bim.quantities(ref)`, `bim.materials(ref)`, `bim.classifications(ref)`, `bim.storeys()`, `bim.contains(ref)`, `bim.containedIn(ref)`, `bim.storey(ref)`, `bim.path(ref)`, and more.
 
@@ -42,12 +48,18 @@ for (const s of storeys) {
 
 ### Authoring IDS from a script
 
+In the local viewer SDK, `bim.ids.validateModel(idsXml)` checks IDS XML
+against the active IFC model, including pending edits. The viewer's script
+sandbox exposes this operation as `await bim.ids.validate(idsXml)`. Extension
+commands need the `model.read` grant.
+
 `bim.ids.authoring` edits IDS documents with the typed operations and
 grounding gate that the IDS editor and the MCP `ids_apply_ops` tool use (see
 [Writing IDS documents](ids.md#writing-ids-documents)). A batch that names an entity, property
 set or property the IFC schema does not have is refused as a whole. The
 result lists each problem with ranked candidates. Accepted batches can be
-undone.
+undone with `doc.undo()` and reapplied with `doc.redo()`. `bim.ids.authoring.create(title)`
+starts an empty document.
 
 ```ts
 declare const xml: string;
@@ -144,7 +156,7 @@ ifc-lite eval model.ifc "bim.storeys().map(s => s.name)"
 ifc-lite eval model.ifc "bim.quantity(ref, 'GrossSideArea')" --type IfcWall --limit 3
 ```
 
-With `--type`, the expression runs once per matching entity with `ref` (the entity reference) and `entity` in scope; without it, the expression runs once with `bim`. Add `--json` for machine-readable output.
+With `--type`, the expression runs once per matching entity with `ref` (the entity reference) and `entity` in scope; without it, the expression runs once with `bim`. `--type` takes a comma-separated list, and `--limit` caps the matches it evaluates. Simple statements separated by `;` also work: end with an expression to return its value, or use an explicit `return`. Add `--json` for machine-readable output. Like `run`, `eval` accepts `--viewer <port>` to stream `bim.viewer.*` calls to a running viewer.
 
 ### `run` — script files
 
@@ -185,7 +197,7 @@ ifc-lite schema              # full schema with params and return types
 ifc-lite schema --compact    # names and descriptions only
 ```
 
-`ifc-lite schema` documents the `bim` object `eval`/`run` actually hand your script — a root `bim` namespace of top-level methods, plus the scriptable namespaces `model`, `query`, `viewer`, `mutate`, `store`, `lens`, `create`, `files`, `schedule`, `cost`, `clash`, and `export` — and includes each method's parameter names, return type, and LLM semantic hints (`useWhen`, task tags). There `query` is the chain reached via `bim.query()` (`.byType(...).toArray()`), not a namespace of standalone lookups. That differs from the sandbox's own bridge schema shown below, where `bim.query.byType(...)` runs and returns data in one call — the sandbox and `eval`/`run` hand scripts different `bim` shapes, so pick the one matching where the script will run. Running `ifc-lite schema` first is the recommended way to author correct `eval`/`run` code. See [Using with LLM Terminals](cli.md#using-with-llm-terminals) for the wider agent workflow.
+`ifc-lite schema` documents the `bim` object `eval`/`run` actually hand your script — a root `bim` namespace of top-level methods, plus the scriptable namespaces `model`, `query`, `viewer`, `mutate`, `store`, `lens`, `create`, `files`, `schedule`, `structural`, `cost`, `clash`, and `export` — and includes each method's parameter names, return type, and LLM semantic hints (`useWhen`, task tags). There `query` is the chain reached via `bim.query()` (`.byType(...).toArray()`), not a namespace of standalone lookups. That differs from the sandbox's own bridge schema shown below, where `bim.query.byType(...)` runs and returns data in one call — the sandbox and `eval`/`run` hand scripts different `bim` shapes, so pick the one matching where the script will run. Running `ifc-lite schema` first is the recommended way to author correct `eval`/`run` code. See [Using with LLM Terminals](cli.md#using-with-llm-terminals) for the wider agent workflow.
 
 ### IFC 5D cost data
 
@@ -219,11 +231,13 @@ const sandbox = new Sandbox(bim, {
   limits: { memoryBytes: 64 * 1024 * 1024, timeoutMs: 30_000 },
 });
 await sandbox.init();
-const result = await sandbox.eval(`bim.query.create().byType('IfcWall').count()`);
+const result = await sandbox.eval(`bim.query.byType('IfcWall').length`);
 console.log(result.value, result.logs, result.durationMs);
 ```
 
 Or reach it through the SDK as `bim.sandbox.eval(script, config)`, which returns the same `ScriptResult` (`value`, captured `logs`, `durationMs`).
+
+The `limits.maxDumpDepth` setting controls nesting in bridge arguments, captured console arguments, and returned values. The root is depth zero. The default and maximum are 64. A limit of zero permits scalars and empty containers. A settled promise uses one level for its fulfillment value or rejection reason. Values over the limit raise a script error. If upgrading a script that transfers deeper values, flatten them or split them into smaller bridge calls, log entries, or results.
 
 **When `eval()` throws.** It rejects with a `ScriptError` (carrying `message`, `logs` and `durationMs`) for a throw in the script's main body, for a CPU timeout, and — since the fix in #2078 — for a script whose entry point is `async` and whose returned promise **rejects** after its first `await`. That last case previously *resolved*: the main body had succeeded, so the rejection came back as ordinary data in `result.value` (`{ type: 'rejected', error: … }`) and a failed script looked like a clean pass. If you upgrade across that change and were relying on `eval()` resolving, you will start seeing the error propagate.
 
@@ -247,7 +261,7 @@ async function ensureLiveSandbox(sandbox: Sandbox, config: SandboxConfig): Promi
 
 Check it while the sandbox is live: `dispose()` releases the module reference, after which `moduleRetired` reads `false`. The process-wide `isSandboxRuntimeAborted()` is a diagnostic — latched for the process lifetime — not a health check; a `true` does not mean scripting is dead.
 
-**Permissions** gate which namespaces the script can touch (`model`, `query`, `viewer`, `mutate`, `store`, `lens`, `export`, `files`). The defaults are read-only: `mutate` and `store` are off, everything else on. **Limits** cap resources, defaulting to 64 MB heap, a 30-second timeout, and a 512 KB stack. A namespace whose permission is disabled is simply not built on the sandboxed `bim` handle, so a script cannot call what it was not granted.
+**Permissions** gate which namespaces the script can touch (`model`, `query`, `viewer`, `mutate`, `store`, `lens`, `export`, `files`, `ui`, `network`). The defaults are read-only and offline: `mutate`, `store` and `network` are off, everything else on. `network` gates `bim.network.*`; a host enables it only for a graph that holds a `network.fetch:*` grant, and each call is still checked against that grant's host list. **Limits** cap resources, defaulting to 64 MB heap, a 30-second timeout, and a 512 KB stack. A namespace whose permission is disabled is simply not built on the sandboxed `bim` handle, so a script cannot call what it was not granted.
 
 ### Sandboxed vs. direct
 
@@ -319,7 +333,7 @@ Writes fail closed and throw a `GeoreferencingError` whose `code` says why and w
 - `set` on a georeferenced model is refused unless `replace: true`, which removes the existing map conversions, CRSs and their `IfcWellKnownText` and writes one map conversion (for the 3D `Model` context); `result.notes` names any other context that loses its conversion.
 - Contradictions are refused: an angle and an `XAxisAbscissa`/`XAxisOrdinate` vector that disagree, half a vector, factors outside FILE_SCHEMA `IFC4X3` / `IFC4X3_ADD2`, unknown keys, factors on a plain `IfcMapConversion` (use `set` with `replace`), or an `update` that renames the CRS while keeping the old datum or unit.
 
-`get()` reports EXPRESS attribute names plus `rotationDegrees`, `source`, `storage` and `pending`. `readGeoreferencing(store)` gives the same shape for a parsed store without a session. `set`/`update` leave IfcSite `RefLatitude`/`RefLongitude` untouched and say so in `notes`; `setSite({ RefLatitude, RefLongitude, RefElevation })` writes them (decimal degrees, written as `IfcCompoundPlaneAngleMeasure`; RefElevation in project length units), as one undo step.
+`get()` reports EXPRESS attribute names plus `rotationDegrees`, `source`, `storage` and `pending`. `readGeoreferencing(store)` gives the same shape for a parsed store without a session. `set`/`update` leave IfcSite `RefLatitude`/`RefLongitude` untouched and say so in `notes`; `setSite({ RefLatitude, RefLongitude, RefElevation })` writes them (decimal degrees, written as `IfcCompoundPlaneAngleMeasure`; RefElevation in project length units), as one undo step. `remove()` deletes the georeferencing: map conversions, CRSs and, for IFC2X3, the ePSets.
 
 `check()`, `planFixes()` and `fix()` are the georeferencing doctor: what is wrong, which fixes the write API can apply, and applying them. See [Georeferencing](georeferencing.md).
 
@@ -593,3 +607,71 @@ For direct action builders borrowing imported configurations or station aspects,
 or the varying surface builder copying an imported thickness aspect,
 pass the parsed source store as the optional fourth argument so validation reads
 source attributes and pending edits together. SDK methods provide it automatically.
+
+### Hosted door topology
+
+Use `analyzeDoorTopology` from `@ifc-lite/sdk` with IFC STEP bytes to get
+model-local space IDs and door evidence. Each door carries its opening and
+host IDs, inferred spaces, and any authored `IfcRelSpaceBoundary` record IDs.
+`routing_eligible` marks the inferred pairs available to route queries.
+A space body split into several meshes, for example by an indexed colour
+map, is joined before its closure check.
+A valid authored association outside the inferred pair makes the door
+ineligible, including an association to an `IfcExternalSpatialElement`.
+The opening is fitted as the minimum-area plan rectangle of its body.
+An opening with only a `Reference` shape is fitted from that shape. The
+analysis uses the hole already present in the host body. It reports
+`blocked_aperture` when a recess or obstruction leaves less than half
+the fitted width clear across the three measured heights. Room contact
+is sampled just beyond the host faces. A separate wall or curtain-wall
+panel touching the path from the opening to the room stops the probe.
+A wall with `PredefinedType = USERDEFINED` and `ObjectType` set to
+`Finish`, `Lining`, or `Cladding` is treated as an applied finish. For
+IFC2X3 walls, the occurrence uses `ObjectType`. A conflicting wall type,
+such as `PARTITIONING`, makes the wall a partition. Applied finishes let
+door and shared-wall probes reach the room. Ramp and stair probes still
+stop at finish walls. Coverings and independent plates such as wall
+sheathing do not stop probes. Obstacle triangles that
+cannot be read are left out. Shared-wall probes stop the same way, from the wall's
+centre plane, and stair and ramp landing probes from the run end. When host
+faces are missing, insufficient clearance still gives `blocked_aperture`.
+Otherwise missing host faces give `unavailable_host_geometry`. Both statuses
+exclude routing.
+
+`findDoorTopologyRoute(bytes, from, to)` returns the shortest sequence by
+door count in the known graph. The result carries spaces in visit order and
+one door ID for each transition. `no_known_route` reflects the available evidence and may
+include gaps in the model. Both `found` and `no_known_route` report
+`work_limit_reached` when the work budget stopped analysis of any door.
+A shorter route may exist when the flag is true. This API handles
+hosted doors and closed space bodies within one STEP model. Run analyses of
+large files in a worker when calling from a browser UI.
+
+`analyzeSpatialTopology` also reports room occupancy samples, shared walls, and
+stair and ramp endpoints. Occupancy counts triangle-centroid samples in a unique
+closed space and can report multiple rooms for one element. Use the counts as
+surface evidence. Shared walls require closed wall geometry and room probes on
+opposite faces. Rooms are paired at stations at most 0.5 m apart along the
+wall (24 at most, so wider on walls over 12 m), and one wall can report
+several pairs. A station-based pair needs at least two stations. A wall
+filling less than half its fitted box skips station sampling. A three-lane
+majority probe can also find a pair with a narrow overlap between stations.
+Stair and ramp evidence covers straight bodies of any plan proportion with a continuous
+rising section that starts near the bottom of the body and ends near its top.
+The section can include several ordinary risers within one sample bin.
+The analysis checks individual rises when a bin spans a tall change. Abrupt
+jumps or a section that
+only follows the upper flight of a switchback leave the endpoints unresolved,
+as does a run longer than 153.6 m.
+Each candidate axis's section uses one unit of the work budget per triangle.
+A stair or ramp within half a metre of a space without a closed body has no
+endpoints, because a landing could belong to that space. A space with no
+geometry at all has no known location, so it withholds every stair and ramp.
+An unresolved endpoint is returned as `null`.
+
+`findSpatialTopologyRoute(bytes, from, to)` returns a minimum-connector route
+over eligible doors and two-sided stair or ramp connections. A shared wall
+provides adjacency evidence and does not add a traversal edge. The
+`work_limit_reached` flag identifies partial spatial analysis, including a door
+that stopped at the work limit. Both `found` and `no_known_route` results carry
+the same flag; when it is true, a shorter route may exist.

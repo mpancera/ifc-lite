@@ -109,8 +109,9 @@ export interface ProjectedCRS {
    */
   mapUnitResolved?: boolean;
   /**
-   * `IfcWellKnownText.WellKnownText` attached to this CRS (WKT1 or WKT2,
-   * ISO 19125-1 / ISO 19162). When present it is the authoritative definition;
+   * CRS definition in WKT1 or WKT2 (ISO 19125-1 / ISO 19162), from
+   * `IfcWellKnownText.WellKnownText` or `ePSet_ProjectedCRS.Description` with
+   * `Name = WKT`. When present it is the authoritative definition;
    * `name` may then be a placeholder (WHERE NameOrWKT).
    */
   wellKnownText?: string;
@@ -166,7 +167,11 @@ export function extractGeoreferencing(entities: Map<number, IfcEntity>, entities
   // Fork: the IfcSite reference location travels alongside whatever
   // georeference won, so the two statements about the same place can be
   // compared (see {@link SiteReferenceLocation}).
-  const siteReference = readSiteReferenceLocation(entities, entitiesByType);
+  // The fallbacks already walked the sites unless another source won, so read
+  // them again only then; otherwise a bad literal would be warned about twice.
+  const siteReference = info.source === 'siteLocation'
+    ? siteReferenceFrom(info)
+    : info.hasGeoreference ? readSiteReferenceLocation(entities, entitiesByType) : null;
   return siteReference ? { ...info, siteReference } : info;
 }
 
@@ -179,7 +184,10 @@ function readSiteReferenceLocation(
   entities: Map<number, IfcEntity>,
   entitiesByType: Map<string, number[]>,
 ): SiteReferenceLocation | null {
-  const legacy = extractLegacySiteGeoreference(entities, entitiesByType);
+  return siteReferenceFrom(extractLegacySiteGeoreference(entities, entitiesByType));
+}
+
+function siteReferenceFrom(legacy: GeoreferenceInfo | null): SiteReferenceLocation | null {
   const conversion = legacy?.mapConversion;
   if (!conversion) return null;
   return {

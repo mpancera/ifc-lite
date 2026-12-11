@@ -45,7 +45,7 @@ function defWith(level: string): ListDefinition {
   return {
     id: 'rooms', name: 'rooms', createdAt: 0, updatedAt: 0,
     entityTypes: [IfcTypeEnum.IfcSensor],
-    conditions: [],
+    groups: [],
     columns: [{ id: 'spatial', source: 'spatial', propertyName: level }],
   };
 }

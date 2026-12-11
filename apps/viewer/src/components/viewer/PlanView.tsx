@@ -75,6 +75,7 @@ import { useDrawingGeneration } from '@/hooks/useDrawingGeneration';
 import { useViewControls } from '@/hooks/useViewControls';
 import { useMeasure2D } from '@/hooks/useMeasure2D';
 import { useAnnotation2D } from '@/hooks/useAnnotation2D';
+import { drawingViewMapping } from '@/lib/drawing2d-markup/drawing-view-mapping';
 import { usePlanDrawingExport as useDrawingExport } from '@/hooks/usePlanDrawingExport';
 import { useSymbolicAnnotationsForDrawing } from '@/hooks/useSymbolicAnnotations';
 import { useDxfUnderlaysForDrawing, dxfWorldShift, dxfUnderlayDrawingBounds, useDxfMapToWorldTransform } from '@/hooks/useDxfUnderlay';
@@ -963,8 +964,11 @@ export function PlanView({
   // same measure and annotation tools the 2D Section panel does rather than
   // growing its own. Their results live in the store, so a distance measured
   // on the plan is the same object the section panel and the export see.
+  // Upstream's markup hooks take one screen<->drawing mapping; the plan's
+  // display rotation rides along in the transform (see `drawingViewMapping`).
+  const planMapping = useMemo(() => drawingViewMapping(planTransform, PLAN_AXIS, null), [planTransform]);
   const measureHandlers = useMeasure2D({
-    drawing, viewTransform: planTransform, setViewTransform, sectionAxis: PLAN_AXIS, containerRef,
+    drawing, mapping: planMapping, setViewTransform, containerRef,
     measure2DMode: annotation2DActiveTool === 'measure',
     measure2DStart, measure2DCurrent, measure2DShiftLocked, measure2DLockedAxis,
     setMeasure2DStart, setMeasure2DCurrent, setMeasure2DShiftLocked, setMeasure2DSnapPoint,
@@ -972,7 +976,7 @@ export function PlanView({
   });
 
   const annotationHandlers = useAnnotation2D({
-    drawing, viewTransform: planTransform, sectionAxis: PLAN_AXIS, containerRef,
+    drawing, mapping: planMapping, containerRef,
     activeTool: annotation2DActiveTool, setActiveTool: setAnnotation2DActiveTool,
     polygonArea2DPoints, addPolygonArea2DPoint, completePolygonArea2D, cancelPolygonArea2D,
     textAnnotations2D, addTextAnnotation2D, setTextAnnotation2DEditing,

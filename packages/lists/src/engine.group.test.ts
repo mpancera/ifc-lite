@@ -16,7 +16,7 @@
 import { describe, it, expect } from 'vitest';
 import { IfcTypeEnum } from '@ifc-lite/data';
 import { executeList } from './engine.js';
-import type { ListDataProvider, ListDefinition } from './types.js';
+import type { ListDataProvider, ListDefinition, PropertyCondition } from './types.js';
 
 type Group = { name: string; ifcType: string };
 
@@ -37,11 +37,13 @@ function createProvider(groups: Map<number, Group[]>): ListDataProvider {
 
 function rooms(
   columns: ListDefinition['columns'],
-  conditions: ListDefinition['conditions'] = [],
+  conditions: PropertyCondition[] = [],
 ): ListDefinition {
+  // Provider-only execution reads flat conditions as `legacyConditions`;
+  // Rules `groups` must be evaluated by the Rules engine first (#5894).
   return {
     id: 't', name: 'T', createdAt: 0, updatedAt: 0,
-    entityTypes: [IfcTypeEnum.IfcSpace], conditions, columns,
+    entityTypes: [IfcTypeEnum.IfcSpace], groups: [], legacyConditions: conditions, columns,
   };
 }
 

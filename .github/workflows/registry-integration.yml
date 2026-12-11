@@ -11,6 +11,7 @@ on:
     paths:
       - 'apps/viewer/src/lib/registry/**'
       - 'apps/viewer/src/components/sources/Registry*'
+      - 'apps/viewer/src/components/sources/OciPushTo*'
       - 'apps/viewer/src/components/sources/SourcesPanel.tsx'
       - 'apps/viewer/src/i18n/catalogues/registry.en.ts'
       - 'apps/viewer/src/test/registry-*.ts'
@@ -44,10 +45,13 @@ jobs:
           lfs: false
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: pnpm
+          cache: ${{ github.ref == 'refs/heads/main' && 'pnpm' || '' }}
+      - name: Restore pnpm store
+        if: github.ref != 'refs/heads/main'
+        uses: ./.github/actions/restore-pnpm-store
       - run: pnpm install --frozen-lockfile
 
       # The edited-model roundtrip uses the real viewer exporter and parser.
@@ -99,3 +103,8 @@ jobs:
           test -x "$OCI_REGISTRY_BINARY"
           test -x "$ORAS_BINARY"
           pnpm test --filter=@ifc-lite/viewer --only
+
+      - name: Test OCI handoff, browsing, and publication
+        env:
+          TEST_PATTERN: 'lib/registry/handoff.*test|components/sources/OciPushTo.*test'
+        run: pnpm test --filter=@ifc-lite/viewer --only

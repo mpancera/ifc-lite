@@ -66,9 +66,9 @@ export function getPanelWindowsSnapshot(): PanelWindowEntry[] {
   return snapshot;
 }
 
-/** Copy the app's stylesheets + theme class into a popped-out document so the
+/** Copy the app's stylesheets + theme into a popped-out document so the
  *  portalled panel looks identical (Tailwind v4 emits one stylesheet; theme
- *  vars live on `:root` / `.dark` / `.colorful`). */
+ *  vars live on `:root` / `.dark` and the brand tokens on `[data-theme]`). */
 function bridgeStyles(target: Document): void {
   const head = target.head ?? target.documentElement.appendChild(target.createElement('head'));
   // Clone every author stylesheet (dev: <style>, prod: <link>); cover the whole
@@ -76,15 +76,15 @@ function bridgeStyles(target: Document): void {
   document.querySelectorAll('style, link[rel="stylesheet"]').forEach((node) => {
     head.appendChild(node.cloneNode(true));
   });
-  // Mirror theme classes (dark / colorful) + language onto the child root.
-  target.documentElement.className = document.documentElement.className;
+  // Mirror the theme (class and data-theme) + language onto the child root.
+  mirrorRootTheme(target.documentElement);
   mirrorOverlayTokens(target);
   target.documentElement.lang = document.documentElement.lang || 'en';
   // Make the body fill the window with the app background.
   target.documentElement.style.height = '100%';
   target.body.style.margin = '0';
   target.body.style.height = '100%';
-  target.body.style.background = 'var(--background, #fff)';
+  target.body.style.background = 'var(--color-background)';
 }
 
 function defaultSize(id: WorkspacePanelId): { width: number; height: number } {
@@ -99,20 +99,25 @@ function defaultSize(id: WorkspacePanelId): { width: number; height: number } {
  * tests / headless envs that never pop out don't touch the store.
  */
 let storeUnsub: (() => void) | null = null;
+function withViewerStore(fn: (api: ReturnType<typeof getViewerStoreApi>) => void): void {
+  try {
+    fn(getViewerStoreApi());
+  } catch (error) {
+    console.warn('[panel-windows] Could not synchronize the viewer store:', error);
+  }
+}
+
 function ensureStoreReconcile(): void {
   if (storeUnsub) return;
-  try {
-    const api = getViewerStoreApi();
+  withViewerStore((api) => {
     storeUnsub = api.subscribe((state) => {
       if (open.size === 0) return;
       const popped = new Set(state.poppedOutIds);
-      for (const id of [...open.keys()]) {
+      for (const id of Array.from(open.keys())) {
         if (!popped.has(id)) detach(id, true);
       }
     });
-  } catch {
-    /* store not ready (tests) */
-  }
+  });
 }
 
 function detach(id: WorkspacePanelId, closeWindow: boolean): void {
@@ -122,13 +127,9 @@ function detach(id: WorkspacePanelId, closeWindow: boolean): void {
   try {
     if (closeWindow && !entry.win.closed) entry.win.close();
   } catch {
-    /* cross-window close can throw if already gone */
+    // swallow-ok: cross-window close can throw if the child window is already gone
   }
-  try {
-    getViewerStoreApi().getState().setPanelPoppedOut(id, false);
-  } catch {
-    /* store not ready (tests) */
-  }
+  withViewerStore((api) => api.getState().setPanelPoppedOut(id, false));
   emit();
 }
 
@@ -143,7 +144,7 @@ export async function openPanelWindow(id: WorkspacePanelId): Promise<PanelWindow
   ensureStoreReconcile();
   const existing = open.get(id);
   if (existing) {
-    try { existing.win.focus(); } catch { /* noop */ }
+    try { existing.win.focus(); } catch { /* swallow-ok: focusing a closed or cross-origin child window can throw */ }
     return existing.kind;
   }
 
@@ -174,17 +175,15 @@ export async function openPanelWindow(id: WorkspacePanelId): Promise<PanelWindow
     win.document.title = `${def ? resolve(def.titleKey) : id} — ifc-lite`;
     bridgeStyles(win.document);
   } catch {
-    /* about:blank not ready in some engines — portal still mounts into body */
+    // swallow-ok: about:blank document may not be ready in some engines; portal still mounts into body
   }
 
   // A panel lives in exactly one place: leave the docked slot / float behind.
-  try {
-    const s = getViewerStoreApi().getState();
+  withViewerStore((api) => {
+    const s = api.getState();
     s.closeFloatingPanel(id);
     s.setPanelPoppedOut(id, true);
-  } catch {
-    /* store not ready */
-  }
+  });
 
   const entry: PanelWindowEntry = { id, win, kind };
   open.set(id, entry);
@@ -205,7 +204,7 @@ export function closePanelWindow(id: WorkspacePanelId): void {
 
 /** Close every popped-out window — call on the parent tab unloading. */
 export function closeAllPanelWindows(): void {
-  for (const id of [...open.keys()]) detach(id, true);
+  for (const id of Array.from(open.keys())) detach(id, true);
 }
 
 /**
@@ -223,11 +222,19 @@ function mirrorOverlayTokens(target: Document): void {
 }
 
 /** Push the current theme class and overlay tokens onto every open window (parent theme changed). */
-export function syncPanelWindowsTheme(className: string): void {
+/** The main document's theme, copied onto another document root. */
+function mirrorRootTheme(target: HTMLElement): void {
+  target.className = document.documentElement.className;
+  const theme = document.documentElement.dataset.theme;
+  if (theme) target.dataset.theme = theme;
+  else delete target.dataset.theme;
+}
+
+export function syncPanelWindowsTheme(): void {
   for (const { win } of open.values()) {
     try {
       if (win.closed) continue;
-      win.document.documentElement.className = className;
+      mirrorRootTheme(win.document.documentElement);
       mirrorOverlayTokens(win.document);
     } catch (error) {
       // A window torn down between the `closed` check and the write; the next

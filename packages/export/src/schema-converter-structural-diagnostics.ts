@@ -5,8 +5,10 @@ import { convertEntityType } from './schema-converter.js';
 import { destabilizingUnknown, isConstantActionConversion, isStructuralAssignmentConversion } from './schema-converter-structural.js';
 import { StructuralAxes } from './schema-converter-structural-axes.js';
 import { CAUSED_BY, StructuralCarriers } from './schema-converter-structural-carriers.js';
+import { PortLinks } from './schema-converter-port-links.js';
 import { conversionMode, namesWithheld, SourceRecords, type SourceStore } from './schema-converter-structural-source.js';
 import { holdsValue, withoutComments } from './step-comment-skip.js';
+import { PortNesting } from './schema-converter-port-nesting.js';
 import { StructuralThickness, THICKNESS_WRITTEN } from './schema-converter-structural-thickness.js';
 import { StructuralLinks } from './schema-converter-structural-links.js';
 import { SHARED_CONFIGURATION, StructuralVarying, varyingTarget } from './schema-converter-structural-varying.js';
@@ -14,6 +16,7 @@ import { computeWithheldRefIds } from './schema-untranslatable.js';
 import { readStepSlots } from './step-argument-parser.js';
 import { referencesAnyExpressId } from './step-ref-scan.js';
 import { finishEffectiveVarying } from './schema-structural-varying-effective.js';
+import { unusableAppliedLoad } from './schema-structural-varying-constant.js';
 
 const NONE: ReadonlySet<string> = new Set();
 const CAUSED_BY_UNCONVERTED = "IFC2X3 CausedBy of a varying action that stays unconverted is kept only in that IFC2X3 record; no 'Causes' relationship is written";
@@ -41,7 +44,9 @@ export class StructuralDiagnostics {
   readonly varying = new StructuralVarying();
   deferredVarying?: { includeRelationships: boolean };
   readonly carriers = new StructuralCarriers();
+  readonly ports = new PortLinks();
   readonly thickness = new StructuralThickness();
+  readonly nesting = new PortNesting();
   private readonly losses = new Map<string, number>();
   /** Source record id -> attributes the target holds elsewhere (`note*`), which `inspect` does not report lost. */
   private readonly carried = new Map<number, ReadonlySet<string>>();
@@ -49,6 +54,9 @@ export class StructuralDiagnostics {
   private readonly restored = new Map<number, Set<string>>();
   /** Source record id -> the type an IFC2X3 varying action is written as when the export reports its CausedBy (`strandedAs`). */
   private readonly stranded = new Map<number, string>();
+  /** Source record id -> the attributes of an IFC2X3 varying action the constant fallback drops (`StructuralRewrite.dropped`). */
+  private readonly blockedActions = new Set<number>();
+  private readonly constantDropped = new Map<number, readonly string[]>();
 
   /** `roundTrip`: also find what the reverse conversion restores (`structuralRoundTrip`); an export does not. */
   constructor(private readonly roundTrip = false) { this.carriers.roundTrip = roundTrip; }
@@ -57,19 +65,21 @@ export class StructuralDiagnostics {
    * The source prepasses for an IFC2X3 <-> IFC4 export; the caller arms them
    * only for an unedited full export.
    */
-  fromStore(store: SourceStore, from: string, to: string, source = new SourceRecords(store)): void {
+  fromStore(store: SourceStore, from: string, to: string, source = new SourceRecords(store), withheld?: ReadonlySet<number>): void {
     if (from !== 'IFC2X3') this.links.fromStore(store);
     this.varying.fromSource(source, from, to);
     this.axes.fromStore(source, from, to);
     this.carriers.fromStore(source, from, to);
+    this.ports.fromStore(source, from, to, withheld);
     this.thickness.fromStore(source, from, to);
+    this.nesting.fromStore(source, from, to);
   }
 
   /** The exporter's express-id allocator, for the records the prepasses add. */
-  set ids(next: () => number) { this.varying.ids = next; this.carriers.ids = next; this.thickness.ids = next; this.axes.ids = next; }
+  set ids(next: () => number) { this.varying.ids = next; this.carriers.ids = next; this.ports.ids = next; this.thickness.ids = next; this.axes.ids = next; }
 
   /** Records the prepasses added, to append after the source records. */
-  added(): string[] { return [...this.varying.added(), ...this.carriers.added(), ...this.thickness.added(), ...this.axes.added()]; }
+  added(): string[] { return [...this.varying.added(), ...this.carriers.added(), ...this.ports.added(), ...this.thickness.added(), ...this.axes.added()]; }
 
   /** An already converted IFC2X3 <-> IFC4 line with the values carriers fill in place (`StructuralCarriers.after`). */
   after(line: string, withheld: ReadonlySet<number> | undefined): string {
@@ -166,10 +176,16 @@ export class StructuralDiagnostics {
     }
     const attrs = this.links.link(entity, args);
     const rewrite = attrs ? { body: `IFCRELCONNECTSSTRUCTURALELEMENT(${attrs})`, losses: [LINK] }
-      : this.varying.rewrite(id, entity, args, carried) ?? this.carriers.rewrite(id, entity, args, withheld)
-        ?? this.thickness.rewrite(id, entity, args) ?? this.axes.rewrite(id, args, withheld);
+      : this.ports.rewrite(id, entity, args, withheld)
+        ?? this.varying.rewrite(id, entity, args, carried) ?? this.carriers.rewrite(id, entity, args, withheld)
+        ?? this.thickness.rewrite(id, entity, args) ?? this.axes.rewrite(id, args, withheld) ?? this.nesting.rewrite(id, entity);
+    if (rewrite?.unusableAppliedLoad) {
+      if (!this.roundTrip) throw unusableAppliedLoad(id, entity);
+      this.blockedActions.add(id);
+    }
     if (!rewrite || (withheld && rewrite.body !== null && referencesAnyExpressId(rewrite.body, withheld))) return undefined;
     rewrite.losses.forEach((loss) => this.record(loss));
+    if (this.roundTrip && rewrite.dropped?.length) this.constantDropped.set(id, rewrite.dropped);
     rewrite.restored?.forEach(([source, attributes]) => this.restore(source, attributes));
     // A rewritten record skips `inspect`, which would free this.
     this.carried.delete(id);
@@ -184,7 +200,7 @@ export class StructuralDiagnostics {
   }
 
   /** What `rewrite` found: per source record id, the attributes a carrier writes back on the reverse conversion, and the target type of a varying action whose CausedBy the export reports. */
-  roundTripResult(): StructuralRoundTrip { return { restored: this.restored, stranded: this.stranded }; }
+  roundTripResult(): StructuralRoundTrip { return { blockedActions: this.blockedActions, restored: this.restored, stranded: this.stranded, constantDropped: this.constantDropped }; }
 
   /** Convert retained varying actions and return the number of records appended. */
   finishEffectiveVarying(lines: string[]): number {
@@ -206,12 +222,15 @@ export class StructuralDiagnostics {
  * for any other schema pair, and for a file the export refuses.
  */
 export interface StructuralRoundTrip {
+  readonly blockedActions: ReadonlySet<number>;
   readonly restored: ReadonlyMap<number, ReadonlySet<string>>;
   readonly stranded: ReadonlyMap<number, string>;
+  /** Source record id -> the attributes of an IFC2X3 varying action the export writes constant and so drops (#11354). */
+  readonly constantDropped: ReadonlyMap<number, readonly string[]>;
 }
 
 /** The round trip of a file the carriers do not run for. */
-export const NO_ROUND_TRIP: StructuralRoundTrip = { restored: new Map(), stranded: new Map() };
+export const NO_ROUND_TRIP: StructuralRoundTrip = { blockedActions: new Set(), restored: new Map(), stranded: new Map(), constantDropped: new Map() };
 
 export function structuralRoundTrip(store: SourceStore, from: string, to: string, ids: readonly number[]): StructuralRoundTrip {
   if (!conversionMode(from, to) || !ids.length) return NO_ROUND_TRIP;
@@ -220,11 +239,11 @@ export function structuralRoundTrip(store: SourceStore, from: string, to: string
     const records = ids.filter((id) => source.type(id)?.startsWith('IFCSTRUCTURAL'));
     if (!records.length) return NO_ROUND_TRIP;
     const run = new StructuralDiagnostics(true);
-    run.fromStore(store, from, to, source);
-    // Nothing is written, so every added record may take the same id.
-    run.ids = () => 0;
     // Only an IFC2X3 target withholds ids.
     const withheld = to === 'IFC2X3' ? computeWithheldRefIds(store, to) : undefined;
+    run.fromStore(store, from, to, source, withheld);
+    // Nothing is written, so every added record may take the same id.
+    run.ids = () => 0;
     for (const id of records) {
       const slots = source.slots(id);
       if (slots) run.rewrite(id, source.type(id)!, slots, withheld);

@@ -12,15 +12,19 @@
 
 import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { escapeCsvCell } from '@ifc-lite/export';
+import { escapeCsvCell, StepExporter } from '@ifc-lite/export';
+import { resolveCsvDelimiter } from '../csv-separator.js';
 import { findPropertyInSets, findQuantityInSets } from '@ifc-lite/query';
-import { createHeadlessContext } from '../loader.js';
+import { createReadContext } from '../type-inherited-values.js';
 import { getFlag, fatal, writeOutput, validateLimit } from '../output.js';
 import { exportKernel, exportRetained } from './export-retained.js';
+import { resolveStoreyIds } from './query-storey.js';
 import { export3dm, validateRhinoArgs } from './export-3dm.js';
 import { exportRustFormat } from './export-rust-formats.js';
 import { exportCityJson } from './export-cityjson.js';
+import { exportGeoParquet, geoParquetOutPath } from './export-geoparquet.js';
 import type { ComparisonOp } from '@ifc-lite/sdk';
+import type { CliColumnBim, CliEntityLike, CliPropertyItem, CliQuantityItem } from './cli-bim-types.js';
 
 /**
  * Parse a --where filter string into psetName, propName, operator, value.
@@ -72,7 +76,7 @@ function normalizeTypeName(typeStr: string): string {
  * Resolve a column value from an entity, returning the raw value
  * (number, boolean, string, or null) to preserve types in JSON output.
  */
-export function resolveColumnValue(entity: any, col: string, bim: any): unknown {
+export function resolveColumnValue(entity: CliEntityLike, col: string, bim: CliColumnBim): unknown {
   // Native entity attributes
   if (col === 'Name' || col === 'name') return entity.name ?? null;
   if (col === 'Type' || col === 'type') return entity.type ?? null;
@@ -88,18 +92,18 @@ export function resolveColumnValue(entity: any, col: string, bim: any): unknown 
 
     // Search property sets
     const props = bim.properties(entity.ref);
-    const prop = findPropertyInSets<any>(props, setName, valueName);
+    const prop = findPropertyInSets<CliPropertyItem>(props, setName, valueName);
     if (prop?.value != null) return prop.value;
 
     // Search quantity sets
     const qsets = bim.quantities(entity.ref);
-    const qty = findQuantityInSets<any>(qsets, setName, valueName);
+    const qty = findQuantityInSets<CliQuantityItem>(qsets, setName, valueName);
     if (qty?.value != null) return qty.value;
     // Opening dimensions are native IFC attributes even when the authoring
     // tool supplied no Qto set. Preserve an explicit quantity when present.
     const opening = /^Qto_(Door|Window)BaseQuantities\.(Width|Height)$/.exec(col);
-    if (opening && [`Ifc${opening[1]}`, `Ifc${opening[1]}StandardCase`].includes(entity.type)) {
-      const attrs = bim.attributes(entity.ref) as Array<{ name: string; value: unknown }>;
+    if (opening && [`Ifc${opening[1]}`, `Ifc${opening[1]}StandardCase`].includes(entity.type ?? '')) {
+      const attrs = bim.attributes(entity.ref);
       return attrs.find(a => a.name === `Overall${opening[2]}`)?.value ?? null;
     }
     return null;
@@ -168,7 +172,11 @@ export async function exportCommand(args: string[], internal?: { retainedChild: 
   const outPath = getFlag(args, '--out');
   let type = getFlag(args, '--type');
   const columnsStr = getFlag(args, '--columns');
-  const separator = getFlag(args, '--separator') ?? ',';
+  // Only the CSV branch reads it, so another format keeps ignoring it.
+  let separator = ',';
+  if (format === 'csv') {
+    try { separator = resolveCsvDelimiter(getFlag(args, '--separator')); } catch (e) { fatal((e as Error).message); }
+  }
   const limit = getFlag(args, '--limit');
   const propFilter = getFlag(args, '--where');
   const storeyFilter = getFlag(args, '--storey');
@@ -179,17 +187,29 @@ export async function exportCommand(args: string[], internal?: { retainedChild: 
   // NOT abort an export the filter never applied to) and say so once, below.
   const wholeModelFormat =
     format === 'ifcx' || format === 'usd' || format === 'hbjson' || format === 'dfjson' ||
-    format === 'cityjson' || format === 'cityjsonseq';
+    format === 'cityjson' || format === 'cityjsonseq' || format === 'geoparquet';
   const filterRequested = !!(type || propFilter || storeyFilter || limit);
 
-  if (!filePath) fatal('Usage: ifc-lite export <file.ifc> --format csv|json|ifc|obj|gltf|glb|jsonld|step|ifcx|usd|3dm|hbjson|dfjson|cityjson|cityjsonseq [--type IfcWall] [--columns Name,Type,GlobalId] [--where PsetName.Prop=Value] [--storey Name] [--name Model] [--out file]');
+  if (!filePath) fatal('Usage: ifc-lite export <file.ifc> --format csv|json|ifc|obj|gltf|glb|jsonld|step|ifcx|usd|3dm|hbjson|dfjson|cityjson|cityjsonseq|geoparquet [--type IfcWall] [--columns Name,Type,GlobalId] [--where PsetName.Prop=Value] [--storey Name] [--name Model] [--out file]');
+  const geoParquetOut = format === 'geoparquet' ? geoParquetOutPath(args) : undefined;
 
   // B9/F6: Auto-prefix Ifc
   if (type) {
     type = normalizeTypeName(type);
   }
 
-  const { bim, store } = await createHeadlessContext(filePath);
+  const { bim, store } = await createReadContext(filePath);
+
+  if (format === 'ifc' && !retainedEngine && !filterRequested) {
+    const requestedSchema = getFlag(args, '--schema');
+    if (requestedSchema === undefined || requestedSchema.toUpperCase() === store.schemaVersion) {
+      if (!outPath) fatal('--out is required for IFC export');
+      const result = new StepExporter(store).export({ schema: store.schemaVersion, preserveSource: true });
+      await writeFile(outPath, result.content);
+      process.stderr.write(`Written to ${outPath}\n`);
+      return;
+    }
+  }
 
   // Build entity query. Whole-model formats (ifcx/usd) skip all filtering so a bad or
   // zero-match filter can't abort the export.
@@ -206,19 +226,8 @@ export async function exportCommand(args: string[], internal?: { retainedChild: 
 
   // B4: --storey filter (applied before limit so --limit restricts storey-filtered results)
   if (storeyFilter && !wholeModelFormat) {
-    const storeys = bim.storeys();
-    const matchedStorey = storeys.find((s: any) =>
-      s.name === storeyFilter ||
-      s.name.toLowerCase().includes(storeyFilter.toLowerCase()) ||
-      String(s.ref.expressId) === storeyFilter
-    );
-    if (!matchedStorey) {
-      const names = storeys.map((s: any) => s.name).filter(Boolean).join(', ');
-      fatal(`Storey "${storeyFilter}" not found. Available: ${names || '(none)'}`);
-    }
-    const contained = bim.contains(matchedStorey.ref);
-    const storeyIds = new Set(contained.map((e: any) => e.ref.expressId));
-    entities = entities.filter((e: any) => storeyIds.has(e.ref.expressId));
+    const storeyIds = resolveStoreyIds(bim, storeyFilter);
+    entities = entities.filter(e => storeyIds.has(e.ref.expressId));
   }
 
   // Apply limit after storey filtering. A non-numeric/negative --limit used
@@ -237,7 +246,7 @@ export async function exportCommand(args: string[], internal?: { retainedChild: 
     entities = entities.slice(0, parsedLimit);
   }
 
-  const refs = entities.map((e: any) => e.ref);
+  const refs = entities.map(e => e.ref);
   if (retainedEngine) {
     await exportRetained(args, retainedEngine, store, refs, filterRequested);
     return;
@@ -364,6 +373,9 @@ export async function exportCommand(args: string[], internal?: { retainedChild: 
     case 'cityjsonseq':
       await exportCityJson(format, args, store);
       break;
+    case 'geoparquet':
+      await exportGeoParquet(geoParquetOut! /* validated before the model load */, store);
+      break;
     case 'hbjson': {
       // Honeybee/Ladybug energy-model export via the SDK (the headless backend meshes
       // analytically through the wasm engine; the data-only SDK delegates to it).
@@ -380,6 +392,6 @@ export async function exportCommand(args: string[], internal?: { retainedChild: 
       break;
     }
     default:
-      fatal(`Unknown format: ${format}. Supported: csv, json, ifc, obj, gltf, glb, jsonld, step, ifcx, usd, 3dm, hbjson, dfjson, cityjson, cityjsonseq`);
+      fatal(`Unknown format: ${format}. Supported: csv, json, ifc, obj, gltf, glb, jsonld, step, ifcx, usd, 3dm, hbjson, dfjson, cityjson, cityjsonseq, geoparquet`);
   }
 }

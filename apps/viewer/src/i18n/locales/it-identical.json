@@ -1,4 +1,12 @@
 {
+  "ribbon.view.render": {
+    "value": "Render",
+    "reason": "ribbon.view.render: “render” is the established Italian term for a computed image and for the command that makes one."
+  },
+  "renderPanel.start": {
+    "value": "Render",
+    "reason": "renderPanel.start: the button that starts a render; “render” is the established Italian term, as on the ribbon (ribbon.view.render)."
+  },
   "activityTray.announce": {
     "value": "{title}: {status}",
     "reason": "activityTray.announce: Announcement joins the supplied title, optional subject and already resolved status; punctuation adds no English wording."
@@ -635,6 +643,10 @@
     "value": ".splat",
     "reason": "gaussianCapture.format.splat: This is the literal file-extension choice used by the export/import control, not a translatable description."
   },
+  "gaussianCapture.format.gltf": {
+    "value": "glTF",
+    "reason": "gaussianCapture.format.gltf: glTF is the Khronos format name, not a translatable description."
+  },
   "geometryExport.editCard.axisX": {
     "value": "X",
     "reason": "geometryExport.editCard.axisX: Cartesian axis letter must identify the same coordinate axis in every locale."
@@ -764,7 +776,7 @@
     "reason": "influx.title: InfluxDB 2 is the database product and version name."
   },
   "keyboardShortcuts.about.appName": {
-    "value": "ifc-lite",
+    "value": "IFClite",
     "reason": "keyboardShortcuts.about.appName: ifc-lite is the application/product name and keeps its spelling."
   },
   "keyboardShortcuts.about.githubLink": {
@@ -912,7 +924,7 @@
     "reason": "manualValidation.report.sourceLabel: Checklist is an established Italian borrowing for the manual check report source."
   },
   "mcp.mcpLanding.brand": {
-    "value": "ifc-lite",
+    "value": "IFClite",
     "reason": "mcp.mcpLanding.brand: ifc-lite is the application/product name and keeps its spelling."
   },
   "mcp.mcpLanding.bsddWallBadge": {
@@ -1242,6 +1254,10 @@
   "repositionPanel.toggleLockAriaLabel": {
     "value": "{action} {name}",
     "reason": "repositionPanel.toggleLockAriaLabel: Joins the independently resolved action and target name; no English verb is hardcoded here."
+  },
+  "repositionPanel.twoPoint.pickedRow": {
+    "value": "{label}: {x}, {y}, {z}",
+    "reason": "Runtime placeholders with mathematical notation, axis letters, version prefix or unit symbols; no English prose."
   },
   "retainedGeometry.faces.column.area": {
     "value": "Area (m²)",
@@ -1766,5 +1782,13 @@
   "a2ui.table.group": {
     "value": "{group} ({count})",
     "reason": "Group header made only of runtime placeholders (the group value and its row count); no English prose."
+  },
+  "geometryExport.renderStill.size.1080p": {
+    "value": "1080p (1920 × 1080)",
+    "reason": "geometryExport.renderStill.size.1080p: Italian uses the same video resolution name and pixel dimensions."
+  },
+  "geometryExport.renderStill.size.4k": {
+    "value": "4K (3840 × 2160)",
+    "reason": "geometryExport.renderStill.size.4k: Italian uses the same video resolution name and pixel dimensions."
   }
 }

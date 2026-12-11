@@ -4,8 +4,9 @@
 import { useViewerStore, type ViewerState } from '@/store';
 import { instancedShardRevision } from '@/store/instancedShardModels';
 import { hasPendingInstancedShards, type InstancedShardQueueEvent } from '@/store/instancedShardQueue';
+import { gpuParametricRevision, hasPendingGpuParametricBlobs, type GpuParametricQueueEvent } from '@/store/gpuParametricQueue';
 import { invalidateSpatialIndex, buildSpatialIndexForModel } from '@/utils/loadingUtils';
-import { withInstancedMeshes, withReleasedExportGeometry } from '@/utils/instancedExport';
+import { instancedEntityBoxes, withInstancedMeshes, withReleasedExportGeometry } from '@/utils/instancedExport';
 import { modelIndices } from './model-indices';
 import { displayedTranslation } from './state';
 import { equalTranslation } from './translation';
@@ -37,11 +38,13 @@ export function buildPlacedSpatialIndex(state: ViewerState, modelId: string): Pr
     // The export queue can outlive this capture: never build from geometry the model replaced meanwhile (r4653239427).
     if (useViewerStore.getState().models.get(modelId)?.geometryResult !== geometryResult) return Promise.resolve(false);
     return tracePhaseOnce(modelLoadTrace(modelId), 'bvh.build').span('bvh.build', () => {
-    const geometry = withInstancedMeshes(geometryResult, { modelId, idOffset: model.idOffset,
-      maxExpressId: model.maxExpressId, rendererModelIndex: modelIndices(state.models).get(modelId) }, context);
-    return buildSpatialIndexForModel(geometry.meshes, modelId, ifcDataStore, 'placed');
+    const range = { modelId, idOffset: model.idOffset, maxExpressId: model.maxExpressId, rendererModelIndex: modelIndices(state.models).get(modelId) };
+    // Instanced and GPU-tessellated entities go in as the scene's world boxes; only those it cannot answer for are materialized.
+    const instanced = instancedEntityBoxes(range);
+    const geometry = withInstancedMeshes(geometryResult, range, context, instanced?.fallbackIds);
+    return buildSpatialIndexForModel(geometry.meshes, modelId, ifcDataStore, 'placed', instanced?.boxes);
     });
-  }, [modelId]);
+  }, [modelId], undefined, { includeGpuTessellated: false });
 }
 
 /** Debounce the CPU query index, never geometry uploads. Generation guards in
@@ -61,12 +64,14 @@ export function createPlacementIndexSync() {
     const model = state.models.get(id);
     return !!model?.ifcDataStore && !!model.geometryResult
       && (model.loadState === undefined || model.loadState === 'complete')
-      && !hasPendingInstancedShards(id);
+      && !hasPendingInstancedShards(id)
+      && !hasPendingGpuParametricBlobs(id);
   };
   const signature = (state: ViewerState, id: string) => {
     const model = state.models.get(id)!;
     return { store: model.ifcDataStore!, meshes: model.geometryResult!.meshes,
       content: state.geometryContentVersion, instances: instancedShardRevision(id),
+      gpuParametric: gpuParametricRevision(id),
       offset: model.idOffset, maxId: model.maxExpressId,
       rendererIndex: modelIndices(state.models).get(id),
       translation: displayedTranslation(state.modelPlacement, id),
@@ -75,7 +80,8 @@ export function createPlacementIndexSync() {
   const indexed = new Map<string, ReturnType<typeof signature>>();
   const same = (a: ReturnType<typeof signature> | undefined, b: ReturnType<typeof signature>) =>
     !!a && a.store === b.store && a.meshes === b.meshes && a.content === b.content
-    && a.instances === b.instances && a.offset === b.offset && a.maxId === b.maxId
+    && a.instances === b.instances && a.gpuParametric === b.gpuParametric
+    && a.offset === b.offset && a.maxId === b.maxId
     && a.rendererIndex === b.rendererIndex && a.frame === b.frame
     && equalTranslation(a.translation, b.translation);
   const schedule = (reset = false) => {
@@ -149,6 +155,24 @@ export function createPlacementIndexSync() {
       if (event.kind === 'enqueued') {
         for (const modelId of event.modelIds) {
           const store = state.models.get(modelId)?.ifcDataStore;
+          if (store) invalidateSpatialIndex(store);
+        }
+        return;
+      }
+      refresh(state);
+    },
+    /** GPU parametric blobs travel outside the store (`gpuParametricQueue`), so their
+     * arrival and upload reach the spatial index here instead of via `update`. */
+    gpuParametricBlobs(event: GpuParametricQueueEvent, state: ViewerState) {
+      if (event.kind === 'enqueued') {
+        if (event.modelId === '*') {
+          indexed.clear();
+          for (const model of state.models.values()) {
+            if (model.ifcDataStore) invalidateSpatialIndex(model.ifcDataStore);
+          }
+        } else {
+          indexed.delete(event.modelId);
+          const store = state.models.get(event.modelId)?.ifcDataStore;
           if (store) invalidateSpatialIndex(store);
         }
         return;

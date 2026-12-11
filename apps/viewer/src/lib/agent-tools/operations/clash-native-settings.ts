@@ -2,28 +2,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 import { useViewerStore } from '@/store';
-import { viewerOperation } from './contract';
+import { viewerOperation, nativeJsonMeta, nativeJsonOut as out } from './contract';
 import { assertToolActive } from '../cancellation';
 import { IFC_ENTITY_NAMES } from '@ifc-lite/data';
 import { currentClash, clashSettings, clashViewSettingsSignature } from './clash-native';
 import { invalidInput, stale, parseJsonInput, saveRefusal } from './refusals';
 import type { SaveResult } from '@/lib/clash/persistence';
-const outputSchema = {
-  type: 'object',
-  properties: { native_json: { type: 'string' } },
-  required: ['native_json'],
-  additionalProperties: false,
-};
-const out = (value: unknown) => ({ native_json: JSON.stringify(value ?? null) });
-const meta = (id: string, description: string) => ({
-  id,
-  owner: 'clash',
-  description,
-  effects: ['configuration'] as const,
-  capability: 'commands-and-edits' as const,
-  implementation: 'native-store' as const,
-  outputSchema,
-});
+const meta = (id: string, description: string) => nativeJsonMeta('clash', id, description, ['configuration']);
 function saved(result: SaveResult) {
   if (!result.ok) throw saveRefusal(result);
   return result;
@@ -202,7 +187,7 @@ export const clashSettingsOperations = [
       additionalProperties: false,
     },
     async (i, c) => {
-      const [{ clashReviewKey }, { MAX_COMMENT }] = await Promise.all([import('@ifc-lite/clash'), import('@/lib/clash/persistence')]);
+      const [{ clashReviewKey }, { MAX_COMMENT }] = await Promise.all([import('@/lib/clash/clash-api-lazy'), import('@/lib/clash/persistence')]);
       if (i.comment.trim().length > MAX_COMMENT)
         throw invalidInput('limit', `Review comments are limited to ${MAX_COMMENT} characters after trimming.`);
       assertToolActive(c);

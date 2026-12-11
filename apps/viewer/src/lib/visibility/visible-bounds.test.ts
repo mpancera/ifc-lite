@@ -15,7 +15,7 @@ import { fixtureModel } from '@/test/store-fixture.js';
 import type { FederatedModel } from '@/store';
 import type { BoundingBox3D } from '@/utils/viewportUtils';
 import { modelHiddenEntities } from './model-hidden-entities.js';
-import { fitAllBounds, instancedPassDrawn, type FitAllInput } from './visible-bounds.js';
+import { combineEntityBounds, fitAllBounds, hiddenModelIds, instancedPassDrawn, noModelShown, type FitAllInput } from './visible-bounds.js';
 
 const box = (x: number, y = 0): BoundingBox3D => ({ min: { x, y, z: 0 }, max: { x: x + 1, y: y + 1, z: 1 } });
 const span = (x0: number, x1: number, y1 = 1): BoundingBox3D => ({ min: { x: x0, y: 0, z: 0 }, max: { x: x1, y: y1, z: 1 } });
@@ -34,7 +34,7 @@ const WHOLE: BoundingBox3D = { min: { x: -7, y: -7, z: -7 }, max: { x: 7, y: 7, 
 const NONE = new Set<number>();
 const meshes = (...ids: number[]) => ids.map((expressId) => ({ expressId }));
 
-function fit(over: Partial<FitAllInput>): BoundingBox3D {
+function fit(over: Partial<FitAllInput>): BoundingBox3D | null {
   return fitAllBounds({
     meshes: meshes(...BUILDING, 9999),
     instancedIds: WING,
@@ -74,6 +74,17 @@ describe('fitAllBounds (#5884)', () => {
     assert.deepEqual(fit({ meshes: [], instancedIds: [], captures: capture }), capture, 'a capture-only scene frames the capture');
     assert.deepEqual(fit({ meshes: [], instancedIds: [], captures: null }), WHOLE, 'no visible capture keeps the load-time box');
     assert.deepEqual(fit({ meshes: meshes(...BUILDING), instancedIds: [], captures: capture }), span(-40, 30, 10));
+  });
+
+  it('#12979 Home and Fit All frame a GPU-only snapshot and a flat-only addition together', () => {
+    const added = { meshes: meshes(...BUILDING), instancedIds: [] };
+    assert.deepEqual(fit({ ...added, directSnapshotBounds: span(1000, 1030) }), span(0, 1030, 10));
+    assert.deepEqual(fit({ ...added, directSnapshotBounds: span(1000, 1040), untrimmed: true }), span(0, 1040, 10));
+    assert.deepEqual(fit({
+      ...added,
+      directSnapshotBounds: span(1000, 1030),
+      visibility: { hidden: NONE, isolated: new Set([BUILDING[0]]) },
+    }), box(0), 'Fit All still frames an isolated flat entity');
   });
 
   it('with N=2 models, a hidden far-away model B is not framed, its instanced occurrences too', () => {
@@ -137,5 +148,105 @@ describe('fitAllBounds (#5884)', () => {
     assert.equal(instancedPassDrawn({ hasTypeGeometry: true, typeViewMode: 'types' }), false);
     assert.equal(instancedPassDrawn({ hasTypeGeometry: true, typeViewMode: 'model' }), true);
     assert.equal(instancedPassDrawn({ hasTypeGeometry: false, typeViewMode: 'types' }), true);
+  });
+});
+
+describe('Home and Fit All over a federation (#11813)', () => {
+  it("leave out a hidden model entirely, flat and instanced alike, also for Home's untrimmed fit", () => {
+    // Model 2 owns the flat stray element (9999) and the instanced wing (1001..1300); it is hidden.
+    const inHiddenModel = hiddenModelIds([{ visible: true, idOffset: 0, maxExpressId: 999 }, { visible: false, idOffset: 1000, maxExpressId: 9000 }]);
+    for (const untrimmed of [false, true]) {
+      assert.deepEqual(fit({ inHiddenModel, untrimmed, visibility: { hidden: NONE, isolated: null } }), BUILDING_BOX, `untrimmed ${untrimmed}`);
+    }
+    // Shown again: Home frames all of it, flat stray included.
+    assert.deepEqual(fit({ untrimmed: true }), span(0, 50_001, 10));
+  });
+
+  it("leave out a hidden model's instanced elements, which the scene does not draw", () => {
+    // The wing (1001..1300) is model 2's instanced part; model 2 is hidden.
+    const inHiddenModel = hiddenModelIds([{ visible: true, idOffset: 0, maxExpressId: 999 }, { visible: false, idOffset: 1000, maxExpressId: 400 }]);
+    assert.deepEqual(fit({ inHiddenModel }), BUILDING_BOX);
+    assert.equal(hiddenModelIds([{ visible: true, idOffset: 0, maxExpressId: 9 }]), undefined, 'no hidden model, no filter');
+  });
+
+  it('untrimmed keeps a far element a trimmed fit would drop: Home frames every model', () => {
+    assert.deepEqual(fit({ untrimmed: true }), span(0, 50_001, 10));
+  });
+
+  it('untrimmed past the sane span falls back to the trimmed federation box, not the load-time box alone', () => {
+    const far = new Map(BOXES); far.set(9999, box(500_000));
+    assert.deepEqual(fit({ untrimmed: true, boundsOf: (id) => far.get(id) ?? null }), span(0, 1030, 10));
+  });
+});
+
+describe('nothing shown (#11813 review)', () => {
+  const allHidden = hiddenModelIds([{ visible: false, idOffset: 0, maxExpressId: 9_999 }]);
+  it('every model hidden: no box at all, so Fit All and Home leave the camera where it is', () => {
+    assert.equal(fit({ inHiddenModel: allHidden }), null);
+    assert.equal(fit({ inHiddenModel: allHidden, untrimmed: true }), null);
+  });
+  it('every model hidden with no geometry left to count (meshes released, instanced pass off): still no box (#11813 review)', () => {
+    const noModels = noModelShown([{ visible: false }, { visible: false }]);
+    assert.equal(fit({ meshes: [], instancedDrawn: false, noModelShown: noModels }), null);
+    assert.equal(noModelShown([{ visible: false }, { visible: true }]), false);
+    assert.equal(noModelShown([]), false, 'no model loaded is not "all hidden"');
+  });
+
+  it('a shown model whose elements have no bounds yet still falls back to the load-time box', () => {
+    assert.deepEqual(fit({ boundsOf: () => null }), WHOLE);
+  });
+
+  it('frames only visible GPU-tessellated entities when a distant GPU entity is hidden, and hides them in Types view', () => {
+    const gpuBoxes = new Map<number, ReturnType<typeof box>>([[501, box(0, 10)], [502, box(50_000, 1)]]);
+    assert.deepEqual(
+      fit({
+        meshes: [],
+        instancedIds: [],
+        instancedDrawn: true,
+        gpuEntityIds: [501, 502],
+        boundsOf: (id) => gpuBoxes.get(id) ?? null,
+        visibility: { hidden: new Set([502]), isolated: null },
+      }),
+      box(0, 10),
+    );
+    // Types view (`instancedDrawn: false`) hides class-0 GPU entities alongside instanced occurrences.
+    assert.deepEqual(
+      fit({
+        meshes: [{ expressId: 1, ifcType: 'IfcWallType' }],
+        instancedIds: [],
+        instancedDrawn: false,
+        gpuEntityIds: [501, 502],
+        boundsOf: (id) => (id === 1 ? box(20, 2) : gpuBoxes.get(id) ?? null),
+        visibility: { hidden: new Set(), isolated: null },
+      }),
+      box(20, 2),
+    );
+  });
+
+  it('unions flat, instanced, and GPU-tessellated bounds for mixed-piece entities (#13182)', () => {
+    const flatPiece = box(0, 0);
+    const instancedPiece = box(5, 2);
+    const gpuPiece = box(25, 4);
+    assert.equal(combineEntityBounds(null, undefined, null), null);
+    assert.deepEqual(
+      combineEntityBounds(flatPiece, null, gpuPiece),
+      { min: { x: 0, y: 0, z: 0 }, max: { x: 26, y: 5, z: 1 } },
+      'non-null flat bounds must not hide a farther GPU piece on the same entity',
+    );
+    assert.deepEqual(
+      combineEntityBounds(flatPiece, instancedPiece, gpuPiece),
+      { min: { x: 0, y: 0, z: 0 }, max: { x: 26, y: 5, z: 1 } },
+    );
+    assert.deepEqual(
+      fit({
+        meshes: [{ expressId: 77, ifcType: 'IfcWall' }],
+        instancedIds: [],
+        instancedDrawn: true,
+        gpuEntityIds: [77],
+        boundsOf: (id) => (id === 77 ? combineEntityBounds(flatPiece, null, gpuPiece) : null),
+        visibility: { hidden: new Set(), isolated: null },
+      }),
+      { min: { x: 0, y: 0, z: 0 }, max: { x: 26, y: 5, z: 1 } },
+    );
   });
 });

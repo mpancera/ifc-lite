@@ -13,7 +13,7 @@ import { useViewerStore } from '../../store/index.js';
 import { hasPendingInstancedShards, subscribeInstancedShards } from '../../store/instancedShardQueue.js';
 import type { AfterLoadEnv } from './afterLoadIdle.js';
 
-export type AfterLoadJob = 'snapshot-write' | 'overlay-parse' | 'source-compaction' | 'search-index';
+export type AfterLoadJob = 'snapshot-write' | 'overlay-parse' | 'source-compaction' | 'search-index' | 'opfs-revalidate';
 
 export interface AfterLoadOptions {
   job: AfterLoadJob;
@@ -87,7 +87,9 @@ function runWhenSettledHere(options: AfterLoadOptions, hadRecord: boolean, work:
     if (!jobAlive(state, options, hadRecord)) { stop(); if (started) controller.abort(); else drop(); return; }
     if (started || !modelLoadSettled(state, options.modelId)) return;
     started = true;
-    void Promise.resolve().then(() => work(controller.signal)).catch(() => {}).finally(() => stop());
+    void Promise.resolve().then(() => work(controller.signal)).catch((err) => {
+      if (!controller.signal.aborted) console.warn('[afterLoad] Post-load job failed:', err);
+    }).finally(() => stop());
   };
   const fromStore = useViewerStore.subscribe(check);
   const fromShards = subscribeInstancedShards(check);

@@ -11,7 +11,7 @@ The fastest way to get started is using the `create-ifc-lite` CLI:
     ```bash
     npx create-ifc-lite my-app
     cd my-app
-    npm install
+    npm ci
     npm run parse sample.ifc
     ```
 
@@ -20,7 +20,7 @@ The fastest way to get started is using the `create-ifc-lite` CLI:
     ```bash
     npx create-ifc-lite my-viewer --template react
     cd my-viewer
-    npm install
+    npm ci
     npm run dev
     ```
 
@@ -29,7 +29,7 @@ The fastest way to get started is using the `create-ifc-lite` CLI:
     ```bash
     npx create-ifc-lite my-viewer --template threejs
     cd my-viewer
-    npm install
+    npm ci
     npm run dev
     ```
 
@@ -38,7 +38,7 @@ The fastest way to get started is using the `create-ifc-lite` CLI:
     ```bash
     npx create-ifc-lite my-viewer --template babylonjs
     cd my-viewer
-    npm install
+    npm ci
     npm run dev
     ```
 
@@ -47,7 +47,7 @@ The fastest way to get started is using the `create-ifc-lite` CLI:
     ```bash
     npx create-ifc-lite my-backend --template server
     cd my-backend
-    npm install
+    npm ci
     npm run server:start
     npm run example sample.ifc
     ```
@@ -57,7 +57,7 @@ The fastest way to get started is using the `create-ifc-lite` CLI:
     ```bash
     npx create-ifc-lite my-backend --template server-native
     cd my-backend
-    npm install
+    npm ci
     npm run server:start
     ```
 
@@ -204,12 +204,12 @@ npx @ifc-lite/server-bin
 | `PORT` | 8080 | Server port |
 | `RUST_LOG` | info | Log level (error, warn, info, debug) |
 | `MAX_FILE_SIZE_MB` | 500 | Maximum upload size |
-| `WORKER_THREADS` | CPU cores | Parallel processing threads |
-| `CACHE_DIR` | ./.cache | Cache directory |
+| `WORKER_THREADS` | CPU cores (4 in the Docker image) | Parallel processing threads |
+| `CACHE_DIR` | `./.cache` (`/app/cache` in Docker) | Cache directory |
 | `REQUEST_TIMEOUT_SECS` | 300 | Request timeout |
 | `INITIAL_BATCH_SIZE` | 100 | Streaming initial batch |
 | `MAX_BATCH_SIZE` | 1000 | Streaming max batch |
-| `CACHE_MAX_AGE_DAYS` | 7 | Cache retention |
+| `CACHE_MAX_AGE_DAYS` | 7 | Days until a cache entry expires (`0` = never) |
 
 ### Option 3: Build from Source
 
@@ -401,7 +401,8 @@ ifc-lite/
 │   ├── clash/                 # Clash detection
 │   ├── ffi/                   # C FFI bindings
 │   ├── python/                # Python wheel (ifclite-geom)
-│   └── wasm-bindings/         # JavaScript API
+│   ├── wasm-bindings/         # JavaScript API
+│   └── ...                    # cache, diff, landxml, cloud-import, ...
 │
 ├── packages/                  # TypeScript packages (@ifc-lite/*)
 │   ├── parser/                # High-level IFC parser
@@ -419,7 +420,11 @@ ifc-lite/
 │   ├── viewer/                # React web application
 │   ├── viewer-embed/          # Embeddable viewer
 │   ├── landing/               # Landing page
-│   └── server/                # Rust HTTP server
+│   ├── server/                # Rust HTTP server
+│   ├── cloud-service/         # Hosted Dropbox and Microsoft read gateway
+│   ├── autodesk-service/      # Autodesk cloud API gateway
+│   ├── autodesk-exchange-worker/ # Windows .NET Autodesk Data Exchange worker
+│   └── report-service/        # Private model reports and GitHub issue submission
 │
 └── docs/                      # Documentation (MkDocs)
 ```

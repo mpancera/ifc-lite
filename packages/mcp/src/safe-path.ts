@@ -23,7 +23,7 @@
  *      allowlist is configured.
  */
 
-import { realpath, stat } from 'node:fs/promises';
+import { mkdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, resolve, sep } from 'node:path';
 import type { LoadedModel, ServerConfig } from './context.js';
@@ -120,6 +120,20 @@ export async function resolveSafePath(
   }
 }
 
+/**
+ * Write a file at a path that `resolveSafePath(..., 'write')` already
+ * approved, creating missing parent directories first. Resolving never
+ * creates anything; this is the one place an output directory appears.
+ */
+export async function writeOutputFile(
+  path: string,
+  data: string | Uint8Array,
+  encoding?: BufferEncoding,
+): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, data, encoding);
+}
+
 /** Loaded sources are read-only even inside an explicitly allowed directory. */
 async function rejectLoadedModel(target: string, ctx: PathContext): Promise<void> {
   const targetStat = await statIfPresent(target);
@@ -173,12 +187,22 @@ async function buildAllowedRoots(ctx: PathContext): Promise<string[]> {
   // against its realpath (canonical form); covering both shapes here
   // ensures a symlinked root (e.g. --allow /workspace where /workspace is
   // itself a symlink) still accepts files that legitimately live inside.
-  const roots = new Set<string>(raw);
+  const roots = new Set<string>();
   for (const root of raw) {
     try {
-      roots.add(await realpath(root));
-    } catch {
-      /* root does not yet exist on disk; the configured form stays in. */
+      const resolved = await realpath(root);
+      roots.add(root);
+      roots.add(resolved);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        // The root is absent. Keep its configured path for future writes.
+        roots.add(root);
+        continue;
+      }
+      // Report and exclude an inaccessible root instead of denying targets
+      // authorized by another verified root.
+      console.warn(`[safe-path] Ignoring inaccessible allowed root '${root}':`, error);
     }
   }
   return [...roots];

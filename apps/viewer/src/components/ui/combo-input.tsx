@@ -14,7 +14,8 @@
  * follows the input on scroll / resize.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useChanged } from '@/hooks/useChanged';
 import { createPortal } from 'react-dom';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
@@ -50,6 +51,7 @@ export function ComboInput({
   'aria-describedby': ariaDescribedBy,
   'aria-invalid': ariaInvalid,
 }: ComboInputProps) {
+  const listId = useId();
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
   const [anchor, setAnchor] = useState<Anchor | null>(null);
@@ -62,7 +64,7 @@ export function ComboInput({
     return matches.slice(0, maxRendered);
   }, [options, value, maxRendered]);
 
-  useEffect(() => { setHighlight(0); }, [filtered]);
+  if (useChanged([filtered])) setHighlight(0);
 
   const reposition = useCallback(() => {
     const el = inputRef.current;
@@ -130,13 +132,19 @@ export function ComboInput({
         }}
         className={className}
         autoComplete="off"
+        // WAI-ARIA APG custom combobox with portaled styled listbox; native datalist cannot be portaled/styled.
+        // eslint-disable-next-line jsx-a11y/prefer-tag-over-role
         role="combobox"
+        aria-controls={showList ? listId : undefined}
         aria-expanded={showList}
         aria-label={ariaLabel}
       />
       {showList && createPortal(
         <div
+          id={listId}
           ref={listRef}
+          // WAI-ARIA APG portaled listbox paired with combobox above.
+          // eslint-disable-next-line jsx-a11y/prefer-tag-over-role
           role="listbox"
           // Portaled to <body>, which sits OUTSIDE the Radix Dialog. Radix's
           // scroll-lock disables pointer events on everything outside the
@@ -145,12 +153,14 @@ export function ComboInput({
           // so selecting a value doesn't also close the whole modal.
           style={{ position: 'fixed', left: anchor.left, top: anchor.top + 4, minWidth: anchor.width, pointerEvents: 'auto' }}
           onPointerDown={(e) => e.stopPropagation()}
-          className="popover-surface z-[120] max-h-60 w-max max-w-[20rem] overflow-y-auto rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800"
+          className="z-[120] max-h-60 w-max max-w-[20rem] overflow-y-auto rounded-md border border-zinc-200 bg-white py-1 shadow-lg dark:border-zinc-800"
         >
           {filtered.map((o, i) => (
             <button
               key={o}
               type="button"
+              // WAI-ARIA APG listbox option inside custom portaled listbox.
+              // eslint-disable-next-line jsx-a11y/prefer-tag-over-role
               role="option"
               aria-selected={i === highlight}
               // mousedown (not click) so the input doesn't blur-close first.

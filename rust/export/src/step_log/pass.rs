@@ -28,6 +28,15 @@ pub(crate) struct Pass<'s, 'a> {
     /// (entity, attribute) pairs whose edit is TEXT by the writer's own decision, out of band of the value.
     pub(crate) text_edits: HashSet<(u32, String)>,
     pub(crate) skip: HashSet<u32>,
+    /// `freshEditedSetGlobalIds`: the merge bake keeps no source set's GlobalId
+    /// (#12616), as the merge unifies by GlobalId without comparing content (#12648).
+    pub(crate) fresh_set_global_ids: bool,
+    /// Source records the schema upgrade leaves out (an IFC2X3 IfcRelSpaceBoundary naming no element, #11457):
+    /// omitted like a deleted record, so a relationship naming one is scrubbed of it.
+    pub(crate) left_out: HashSet<u32>,
+    pub(super) omitted_type_assignments: HashSet<u32>,
+    pub(crate) withheld_created: Vec<u32>,
+    pub(super) assignment_retype_delivered: HashMap<u32, bool>,
     /// Shared relation -> elements copied on write off its `RelatedObjects`
     /// (`pass.detachedRelatedObjects`, #5794).
     pub(crate) detached: HashMap<u32, HashSet<u32>>,
@@ -48,7 +57,7 @@ pub(crate) struct Pass<'s, 'a> {
     pub(crate) created_lines: Vec<(u32, String)>,
     pub(crate) new_entity_count: usize,
     /// Source lines the log rewrites, with what each carries.
-    pub(crate) mutated_lines: HashMap<u32, (Option<String>, Delivery)>,
+    pub(crate) mutated_lines: HashMap<u32, (Result<String, String>, Delivery)>,
     pub(crate) warnings: Vec<String>,
     pub(super) ids: crate::step_ids::IdAllocator,
     owner_history_of: HashMap<u32, Option<u32>>,
@@ -68,6 +77,10 @@ impl<'s, 'a> Pass<'s, 'a> {
             attribute_slot: HashMap::new(),
             text_edits: HashSet::new(),
             skip: HashSet::new(),
+            left_out: HashSet::new(),
+            omitted_type_assignments: HashSet::new(),
+            withheld_created: Vec::new(),
+            assignment_retype_delivered: HashMap::new(),
             detached: HashMap::new(),
             rewritten: HashSet::new(),
             rewritten_lines: Vec::new(),
@@ -83,6 +96,7 @@ impl<'s, 'a> Pass<'s, 'a> {
             ids: crate::step_ids::IdAllocator::after(src.max_id.max(next_allocated)),
             owner_history_of: HashMap::new(),
             owner_history_fallback: None,
+            fresh_set_global_ids: false,
         }
     }
 
@@ -143,7 +157,7 @@ impl<'s, 'a> Pass<'s, 'a> {
     /// `isOmittedFromOutput`: a record the effective index knows (or deleted)
     /// that this export does not write.
     pub(crate) fn is_omitted(&self, id: u32) -> bool {
-        (self.has(id) || self.is_deleted(id)) && !self.will_be_emitted(id)
+        (self.has(id) || self.is_deleted(id)) && (!self.will_be_emitted(id) || self.left_out.contains(&id))
     }
 
     /// `effective.byType.get(type)`: source ids of a tracked type without the
@@ -256,7 +270,16 @@ impl<'s, 'a> Pass<'s, 'a> {
     /// `applySourceLineMutationsReported` does. `Err` is a positional value no
     /// STEP spelling exists for, which fails the TypeScript export too.
     pub(crate) fn mutate_line(&mut self, id: u32, text: &str) -> Result<(String, Delivery), super::values::Unwritable> {
-        let record_type = self.src.type_of(id).unwrap_or_default();
+        let mut warnings = Vec::new();
+        let mutated = self.mutated_line(id, text, &mut warnings);
+        self.warnings.append(&mut warnings);
+        mutated
+    }
+
+    /// [`Self::mutate_line`] without the pass: its warnings go to `warnings`.
+    /// A created record's edits apply against its authored class (`nativeSetLine`).
+    pub(crate) fn mutated_line(&self, id: u32, text: &str, warnings: &mut Vec<String>) -> Result<(String, Delivery), super::values::Unwritable> {
+        let record_type = self.src.type_of(id).or_else(|| self.overlay.created(id).map(|e| e.entity_type.to_uppercase())).unwrap_or_default();
         let retype = self.overlay.retypes.get(&id).cloned();
         let edits = self.attribute_edits(id).map(<[_]>::to_vec);
         let positionals = self.overlay.positionals(id).to_vec();
@@ -272,7 +295,7 @@ impl<'s, 'a> Pass<'s, 'a> {
         if let Some(edits) = edits.as_ref().filter(|e| !e.is_empty()) {
             let (named, rejected) = super::attrs::apply_named(&out, &working, edits, self.schema, &|name| self.text_edits.contains(&(id, name.to_string())));
             for (attr, value) in rejected {
-                self.warnings.push(format!(
+                warnings.push(format!(
                     "entity #{id}: attribute {attr} not written - {} is not a number and the slot is REAL-typed",
                     serde_json::Value::String(value)
                 ));
@@ -292,7 +315,7 @@ impl<'s, 'a> Pass<'s, 'a> {
             && !delivery.positional
             && !super::attrs::argument_list_scans(text)
         {
-            self.warnings.push(unreadable_warning(id, &record_type));
+            warnings.push(unreadable_warning(id, &record_type));
         }
         Ok((out, delivery))
     }

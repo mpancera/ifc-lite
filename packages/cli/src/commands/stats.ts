@@ -6,22 +6,16 @@
  * ifc-lite stats <file.ifc>
  *
  * Auto-calculated model KPIs and health check.
- * Provides a one-command overview of building metrics.
+ * Provides a one-command overview of building metrics. Areas are in m2 and
+ * volumes in m3 (also in `--json`) whatever units the file is written in, with
+ * the source unit(s) stated whenever non-SI quantities are converted. A
+ * quantity read by a total whose own `Unit` cannot be read is left out of the
+ * totals and counted under Validation (`validation.unresolvedQuantityUnits`).
  */
 
 import { createHeadlessContext } from '../loader.js';
 import { printJson, hasFlag, fatal } from '../output.js';
-import {
-  aggregateWalls,
-  computeWindowWallRatio,
-  computeGrossFloorArea,
-  computeMaterialSummary,
-  computeValidation,
-  filterBuildingElements,
-  computeStoreyNames,
-  computeBuildingName,
-  sumQuantity,
-} from './stats-aggregation.js';
+import { computeModelStats } from '@ifc-lite/sdk/headless';
 
 export async function statsCommand(args: string[]): Promise<void> {
   const filePath = args.find(a => !a.startsWith('-'));
@@ -30,91 +24,15 @@ export async function statsCommand(args: string[]): Promise<void> {
   const jsonOutput = hasFlag(args, '--json');
   const { bim, store } = await createHeadlessContext(filePath);
 
-  // Basic model info
-  const schema = store.schemaVersion;
-  const entityCount = store.entityCount;
-
-  // Storeys
-  const storeys = bim.storeys();
-  const storeyNames = computeStoreyNames(storeys);
-
-  // Building name
-  const buildings = bim.query().byType('IfcBuilding').toArray();
-  const buildingName = computeBuildingName(buildings);
-
-  // Element counts by type
-  const ELEMENT_TYPES = [
-    'IfcWall', 'IfcSlab', 'IfcDoor', 'IfcWindow', 'IfcColumn', 'IfcBeam',
-    'IfcRoof', 'IfcStair', 'IfcRailing', 'IfcSpace', 'IfcMember', 'IfcPlate',
-    'IfcCovering', 'IfcFooting', 'IfcPile', 'IfcCurtainWall', 'IfcFurnishingElement',
-    'IfcRamp',
-  ];
-  const elementCounts: Record<string, number> = {};
-  let totalElements = 0;
-  for (const t of ELEMENT_TYPES) {
-    const count = bim.query().byType(t).count();
-    if (count > 0) {
-      elementCounts[t] = count;
-      totalElements += count;
-    }
-  }
-
-  // Quantity aggregations
-  const walls = bim.query().byType('IfcWall').toArray();
-  const slabs = bim.query().byType('IfcSlab').toArray();
-  const windows = bim.query().byType('IfcWindow').toArray();
-
-  const { totalWallArea, exteriorWallArea, totalWallVolume } = aggregateWalls(bim, walls);
-
-  const totalFloorArea = sumQuantity(bim, slabs.map((s: any) => s.ref), ['GrossArea', 'NetArea']);
-  const totalSlabVolume = sumQuantity(bim, slabs.map((s: any) => s.ref), ['GrossVolume', 'NetVolume']);
-
-  const totalWindowArea = sumQuantity(bim, windows.map((w: any) => w.ref), ['Area']);
-
-  // WWR uses exterior wall area if available, falls back to total wall area
-  const windowWallRatio = computeWindowWallRatio(totalWindowArea, exteriorWallArea, totalWallArea);
-
-  // GFA: sum GrossFloorArea from IfcBuildingStorey quantities, fallback to slab area
-  const grossFloorArea = computeGrossFloorArea(bim, storeys, totalFloorArea);
-
-  // Total volume across all elements
-  let totalVolume = totalWallVolume + totalSlabVolume;
-  const volTypes = ['IfcColumn', 'IfcBeam', 'IfcRoof', 'IfcStair', 'IfcFooting'];
-  for (const t of volTypes) {
-    const refs = bim.query().byType(t).toArray().map((e: any) => e.ref);
-    totalVolume += sumQuantity(bim, refs, ['GrossVolume', 'NetVolume']);
-  }
-
-  // Material summary with volumes
-  const allBuildingElements = filterBuildingElements(bim.query().toArray());
-  const materialSummary = computeMaterialSummary(bim, allBuildingElements, round);
-
-  // Validation checks
-  const { duplicateGlobalIds, unnamedElements } = computeValidation(allBuildingElements);
-
-  const stats = {
-    building: buildingName,
-    schema,
-    entityCount,
-    storeys: storeyNames,
-    storeyCount: storeys.length,
-    elements: elementCounts,
-    totalElements,
+  const stats = computeModelStats(bim, store);
+  const {
+    building: buildingName, schema, storeyCount, storeys: storeyNames, elements: elementCounts, totalElements,
     quantities: {
-      totalWallArea: round(totalWallArea),
-      exteriorWallArea: round(exteriorWallArea),
-      totalFloorArea: round(totalFloorArea),
-      grossFloorArea: round(grossFloorArea),
-      totalWindowArea: round(totalWindowArea),
-      windowWallRatio: round(windowWallRatio),
-      totalVolume: round(totalVolume),
+      totalWallArea, exteriorWallArea, totalFloorArea, grossFloorArea, totalWindowArea, windowWallRatio, totalVolume, sourceUnits,
     },
-    materials: materialSummary,
-    validation: {
-      duplicateGlobalIds,
-      unnamedElements,
-    },
-  };
+    materials: materialSummary, validation: { duplicateGlobalIds, unnamedElements, unresolvedQuantityUnits },
+  } = stats;
+  const convertedNote = (units?: string[]): string => (units && units.length > 0 ? ` (converted from ${units.join(', ')})` : '');
 
   if (jsonOutput) {
     printJson(stats);
@@ -122,7 +40,7 @@ export async function statsCommand(args: string[]): Promise<void> {
   }
 
   process.stdout.write(`\n  Building: ${buildingName}\n`);
-  process.stdout.write(`  Schema: ${schema} | Storeys: ${storeys.length} | Elements: ${totalElements}\n`);
+  process.stdout.write(`  Schema: ${schema} | Storeys: ${storeyCount} | Elements: ${totalElements}\n`);
   if (storeyNames.length > 0) {
     process.stdout.write(`  Storeys: ${storeyNames.join(', ')}\n`);
   }
@@ -139,15 +57,15 @@ export async function statsCommand(args: string[]): Promise<void> {
   // Quantities
   if (totalWallArea > 0 || totalFloorArea > 0 || totalVolume > 0) {
     process.stdout.write('  Quantities:\n');
-    if (totalWallArea > 0) process.stdout.write(`    Total wall area: ${round(totalWallArea)} m2\n`);
-    if (exteriorWallArea > 0) process.stdout.write(`    Exterior wall area: ${round(exteriorWallArea)} m2\n`);
-    if (totalFloorArea > 0) process.stdout.write(`    Total floor area: ${round(totalFloorArea)} m2\n`);
+    if (totalWallArea > 0) process.stdout.write(`    Total wall area: ${round(totalWallArea)} m2${convertedNote(sourceUnits?.totalWallArea)}\n`);
+    if (exteriorWallArea > 0) process.stdout.write(`    Exterior wall area: ${round(exteriorWallArea)} m2${convertedNote(sourceUnits?.exteriorWallArea)}\n`);
+    if (totalFloorArea > 0) process.stdout.write(`    Total floor area: ${round(totalFloorArea)} m2${convertedNote(sourceUnits?.totalFloorArea)}\n`);
     if (grossFloorArea > 0 && grossFloorArea !== totalFloorArea) {
-      process.stdout.write(`    Gross floor area (GFA): ${round(grossFloorArea)} m2\n`);
+      process.stdout.write(`    Gross floor area (GFA): ${round(grossFloorArea)} m2${convertedNote(sourceUnits?.grossFloorArea)}\n`);
     }
-    if (totalWindowArea > 0) process.stdout.write(`    Total window area: ${round(totalWindowArea)} m2\n`);
+    if (totalWindowArea > 0) process.stdout.write(`    Total window area: ${round(totalWindowArea)} m2${convertedNote(sourceUnits?.totalWindowArea)}\n`);
     if (windowWallRatio > 0) process.stdout.write(`    Window-Wall Ratio: ${round(windowWallRatio)}%\n`);
-    if (totalVolume > 0) process.stdout.write(`    Total volume: ${round(totalVolume)} m3\n`);
+    if (totalVolume > 0) process.stdout.write(`    Total volume: ${round(totalVolume)} m3${convertedNote(sourceUnits?.totalVolume)}\n`);
     process.stdout.write('\n');
   }
 
@@ -155,7 +73,8 @@ export async function statsCommand(args: string[]): Promise<void> {
   if (materialSummary.length > 0) {
     process.stdout.write('  Materials:\n');
     for (const m of materialSummary) {
-      const volStr = m.volume > 0 ? ` (${m.volume} m3)` : '';
+      const matUnits = m.sourceUnits && m.sourceUnits.length > 0 ? `, converted from ${m.sourceUnits.join(', ')}` : '';
+      const volStr = m.volume > 0 ? ` (${m.volume} m3${matUnits})` : '';
       process.stdout.write(`    ${m.name}: ${m.count} elements${volStr}\n`);
     }
     process.stdout.write('\n');
@@ -172,6 +91,9 @@ export async function statsCommand(args: string[]): Promise<void> {
     process.stdout.write(`    ! ${unnamedElements} unnamed elements\n`);
   } else {
     process.stdout.write(`    ok All elements named\n`);
+  }
+  if (unresolvedQuantityUnits > 0) {
+    process.stdout.write(`    ! ${unresolvedQuantityUnits} quantities with a Unit that cannot be read are left out of the totals\n`);
   }
   process.stdout.write('\n');
 }

@@ -5,6 +5,8 @@
 import { IfcTypeEnum, IfcTypeEnumFromString, exactTypeName, type QuantitySet } from '@ifc-lite/data';
 import { iterateEffectiveEntityIds, type MutablePropertyView } from '@ifc-lite/mutations';
 import {
+  effectiveMetadataRecord,
+  extractQuantitiesOnDemand,
   getAttributeNamesForSchema,
   isQueryableObjectType,
   normalizeIfcTypeName,
@@ -83,19 +85,31 @@ export function effectiveListTypeName(store: IfcDataStore, view: MutableProperty
   return type ? normalizeIfcTypeName(type) : '';
 }
 
-/** Type-owned quantities use the type-specific base extractor; overlay edits win by name. */
+/** Apply occurrence edits over the view's base or the model's source sets. */
+export function effectiveOccurrenceQuantitySets(store: IfcDataStore, entityId: number, view: MutablePropertyView): QuantitySet[] {
+  if (view.isDeleted(entityId)) return [];
+  return view.getQuantitiesForEntity(entityId,
+    view.hasQuantityBase() ? undefined : (baseId) => extractQuantitiesOnDemand(store, baseId));
+}
+
+/** Apply type edits with the type-specific source sets as the quantity base. */
 export function effectiveTypeQuantitySets(base: QuantitySet[], typeId: number, view: MutablePropertyView | undefined): QuantitySet[] {
-  if (!view?.hasChanges(typeId)) return base;
-  const visibleBase = base.filter((set) => !view.isQuantitySetDeleted(typeId, set.name));
-  const overlay = view.getQuantitiesForEntity(typeId);
-  const byName = new Map(overlay.map((set) => [set.name, set]));
-  return [
-    ...overlay.map((set) => {
-      const baseSet = visibleBase.find((candidate) => candidate.name === set.name);
-      if (!baseSet) return set;
-      const edited = new Set(set.quantities.map((quantity) => quantity.name));
-      return { ...set, quantities: [...set.quantities, ...baseSet.quantities.filter((quantity) => !edited.has(quantity.name))] };
-    }),
-    ...visibleBase.filter((set) => !byName.has(set.name)),
-  ];
+  return view?.hasChanges(typeId) ? view.getQuantitiesForEntity(typeId, () => base) : base;
+}
+
+function numberValue(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') return value.trim() !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
+  if (value && typeof value === 'object' && 'typed' in value) {
+    const typed = value.typed;
+    if (typed && typeof typed === 'object' && 'value' in typed) return numberValue(typed.value);
+  }
+  return null;
+}
+
+/** A numeric IFC attribute as the pending STEP export would write it, or null when unset or not a number. */
+export function effectiveListNumberAttribute(store: IfcDataStore, view: MutablePropertyView | undefined, expressId: number, name: string): number | null {
+  const record = effectiveMetadataRecord(store, expressId, view);
+  const index = record ? record.names.indexOf(name) : -1;
+  return record && index >= 0 ? numberValue(record.attributes[index]) : null;
 }

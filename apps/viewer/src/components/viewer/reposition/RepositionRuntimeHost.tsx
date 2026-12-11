@@ -14,6 +14,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useViewerStore } from '@/store';
+import { useChanged } from '@/hooks/useChanged';
 import { isPressableTarget, isTextEntryTarget } from '@/lib/keyboard-event';
 import { KEYBOARD_PRIORITY, registerKeyboardCommand } from '@/lib/commands/dispatcher';
 import { addTranslation, subtractTranslation, parseMoveLength, toRenderTranslation, translationAtDistance,
@@ -22,6 +23,9 @@ import { modelCenter } from '@/lib/model-placement/scene';
 import { publishRepositionRuntime } from '@/lib/model-placement/reposition-runtime';
 import { useRepositionPicking, type PickRole } from './useRepositionPicking';
 import { PlacementGizmo } from './PlacementGizmo';
+import { useTwoPointAlign } from './useTwoPointAlign';
+
+const typedFields = (value: Translation) => value.map((component) => String(component)) as [string, string, string];
 
 export function RepositionRuntimeHost() {
   // Surface the docked `placement` panel's Local tab (#5505) whenever a
@@ -35,15 +39,20 @@ export function RepositionRuntimeHost() {
   const project = useViewerStore((s) => s.cameraCallbacks.projectToScreen);
   const [selected, setSelected] = useState<readonly string[]>(placement.preview?.modelIds ?? []);
   const [reference, setReference] = useState([...models.keys()].find((id) => !selected.includes(id)) ?? '');
-  const [fields, setFields] = useState<[string, string, string]>(['0', '0', '0']);
+  const [fields, setFields] = useState(() => typedFields(placement.preview?.delta ?? [0, 0, 0]));
   const [mode, setMode] = useState<'delta' | 'absolute'>('delta');
   const nudge = useViewerStore((s) => s.repositionNudge);
   const [nudgeField, setNudgeField] = useState(`${nudge} m`);
   const [error, setError] = useState('');
   const [distance, setDistance] = useState('');
   const [role, setRole] = useState<PickRole>(null);
-  const hover = useRepositionPicking(role, setRole, setError, reference);
+  const align = useTwoPointAlign({ selected, reference, setRole, setError });
+  const { active: alignActive, apply: applyAlignment } = align;
+  const hover = useRepositionPicking(role, setRole, setError, reference, align.active ? align.capture : undefined);
+  // Choosing the ordinary source/target pick leaves the two-point align.
+  const pickRole = useCallback((next: PickRole) => { if (next !== null && align.active) align.cancel(); setRole(next); }, [align]);
   const preview = placement.preview;
+  const canApply = alignActive ? align.result?.ok === true : preview !== null;
   const delta = preview?.delta ?? [0, 0, 0];
   const run = useCallback((action: () => void) => {
     try { action(); setError(''); } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
@@ -51,26 +60,32 @@ export function RepositionRuntimeHost() {
   const ensurePreview = useCallback(() => {
     if (!useViewerStore.getState().modelPlacement.preview) useViewerStore.getState().openReposition(selected);
   }, [selected]);
-  const apply = useCallback(() => run(() => {
-    const state = useViewerStore.getState();
-    state.applyModelTranslation();
-    state.openReposition(selected);
-    setRole(null);
-  }), [run, selected]);
+  const apply = useCallback(() => {
+    if (!canApply) return;
+    if (alignActive) { applyAlignment(); return; }
+    run(() => {
+      const state = useViewerStore.getState();
+      state.applyModelTranslation();
+      state.openReposition(selected);
+      setRole(null);
+    });
+  }, [alignActive, applyAlignment, canApply, run, selected]);
 
-  useEffect(() => {
-    const value = mode === 'absolute' && preview?.source ? addTranslation(preview.source.point, delta) : delta;
-    setFields(value.map((component) => String(component)) as [string, string, string]);
-  }, [delta[0], delta[1], delta[2], mode, preview?.source]);
+  if (useChanged([delta[0], delta[1], delta[2], mode, preview?.source])) {
+    setFields(typedFields(mode === 'absolute' && preview?.source ? addTranslation(preview.source.point, delta) : delta));
+  }
 
-  useEffect(() => {
-    if (selected.some((id) => !models.has(id))) { useViewerStore.getState().closeReposition(); return; }
-    if (preview) setSelected(preview.modelIds);
+  const selectionRemoved = selected.some(id => !models.has(id));
+  if (!selectionRemoved) {
     const moving = preview?.modelIds ?? selected;
+    if (moving !== selected) setSelected(moving);
     if (moving.includes(reference) || (reference && !models.has(reference))) {
-      setReference([...models.keys()].find((id) => !moving.includes(id)) ?? '');
+      setReference([...models.keys()].find(id => !moving.includes(id)) ?? '');
     }
-  }, [preview?.modelIds, models, reference, selected]);
+  }
+  useEffect(() => {
+    if (selectionRemoved) useViewerStore.getState().closeReposition();
+  }, [selectionRemoved]);
 
   useEffect(() => {
     const removeCancel = registerKeyboardCommand('reposition.cancel', () => {
@@ -87,6 +102,10 @@ export function RepositionRuntimeHost() {
       ensurePreview();
       state.setMoveConstraint(event.key.toLowerCase() as MoveConstraint);
     }, { ignoreModifiers: true });
+    const removeXray = registerKeyboardCommand('reposition.toggleXray', (event) => {
+      if (!eligibleTarget(event) || event.ctrlKey || event.metaKey) return false;
+      useViewerStore.getState().toggleSnapXray();
+    }, { ignoreModifiers: true });
     const removeNudge = registerKeyboardCommand('reposition.nudge', (event) => {
       if (!eligibleTarget(event)) return false;
       run(() => {
@@ -100,7 +119,7 @@ export function RepositionRuntimeHost() {
         state.previewModelTranslation(addTranslation(current.delta, step));
       });
     }, { ignoreModifiers: true });
-    return () => { removeCancel(); removeApply(); removeConstrain(); removeNudge(); };
+    return () => { removeCancel(); removeApply(); removeConstrain(); removeXray(); removeNudge(); };
   }, [apply, ensurePreview, run]);
 
   const chooseModels = useCallback((ids: readonly string[]) => run(() => {
@@ -140,11 +159,11 @@ export function RepositionRuntimeHost() {
   useEffect(() => {
     publishRepositionRuntime({
       selected, reference, fields, mode, nudgeField, error, distance, role, hover,
-      setError, setReference, setFieldAt, setMode, setNudgeField, setDistance, setRole,
-      chooseModels, previewFields, previewDistance, nearReference, applyNudge, apply,
+      align, setError, setReference, setFieldAt, setMode, setNudgeField, setDistance, setRole: pickRole,
+      chooseModels, previewFields, previewDistance, nearReference, applyNudge, canApply, apply,
     });
-  }, [selected, reference, fields, mode, nudgeField, error, distance, role, hover,
-    chooseModels, previewFields, previewDistance, nearReference, applyNudge, apply, setFieldAt]);
+  }, [selected, reference, fields, mode, nudgeField, error, distance, role, hover, align, pickRole,
+    chooseModels, previewFields, previewDistance, nearReference, applyNudge, canApply, apply, setFieldAt]);
   useEffect(() => () => publishRepositionRuntime(null), []);
 
   const projected = hover && project ? (() => {

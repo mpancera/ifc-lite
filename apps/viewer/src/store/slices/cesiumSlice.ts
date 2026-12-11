@@ -15,15 +15,17 @@
  */
 
 import type { StateCreator } from 'zustand';
+import { safeStorageGet, safeStorageSet } from '@/utils/safeStorage';
 import type { MapConversion } from '@ifc-lite/parser';
 
-import { clearTerrainElevationCache } from '@/lib/geo/terrain-elevation';
+import { clearTerrainElevationCache } from '@/lib/geo/terrain-elevation-cache';
 import { isFeatureEnabled } from '@/lib/features';
 import {
   decodeCustomBasemap,
   encodeCustomBasemap,
   type CustomBasemap,
 } from '@/lib/geo/custom-basemap';
+import { DEFAULT_GROUND_OPACITY, MIN_GROUND_OPACITY, MAX_GROUND_OPACITY } from '@/lib/geo/ground-xray';
 
 export type CesiumDataSource = 'google-photorealistic' | 'osm-buildings' | 'osm-map' | 'custom' | 'custom-3dtiles';
 
@@ -41,6 +43,8 @@ export interface CesiumSlice {
   cesiumAvailable: boolean;
   cesiumEnabled: boolean;
   cesiumDataSource: CesiumDataSource;
+  groundXrayEnabled: boolean;
+  groundOpacity: number;
   /**
    * User-supplied XYZ tile basemap for the `'custom'` data source (#2685).
    * `null` when none is configured — the `'custom'` source is then unusable and
@@ -121,6 +125,8 @@ export interface CesiumSlice {
   /** Save (or clear, with `null`) the custom 3D Tiles URL. Persists per browser. */
   setCesiumCustomTilesetUrl: (url: string | null) => void;
   setCesiumIonToken: (token: string) => void;
+  setGroundXrayEnabled: (enabled: boolean) => void;
+  setGroundOpacity: (opacity: number) => void;
   setCesiumTerrainEnabled: (enabled: boolean) => void;
   setCesiumTerrainHeight: (height: number | null) => void;
   setCesiumTerrainSource: (source: string | null) => void;
@@ -175,17 +181,11 @@ const STORAGE_KEY_CUSTOM_TILESET_URL = 'ifc-lite:cesium-custom-tileset-url';
 const DEFAULT_ION_TOKEN: string = import.meta.env?.VITE_CESIUM_ION_TOKEN ?? '';
 
 function loadFromStorage(key: string, fallback: string): string {
-  try {
-    return localStorage.getItem(key) ?? fallback;
-  } catch {
-    return fallback;
-  }
+  return safeStorageGet(key) ?? fallback;
 }
 
 function saveToStorage(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch { /* storage unavailable */ }
+  safeStorageSet(key, value);
 }
 
 function removeFromStorage(key: string): void {
@@ -236,6 +236,8 @@ export const createCesiumSlice: StateCreator<CesiumSlice & CesiumCrossSliceState
   cesiumAvailable: false,
   cesiumEnabled: false,
   cesiumDataSource: loadDataSource(),
+  groundXrayEnabled: false,
+  groundOpacity: DEFAULT_GROUND_OPACITY,
   cesiumCustomBasemap: loadCustomBasemap(),
   cesiumCustomTilesetUrl: loadCustomTilesetUrl(),
   cesiumIonToken: resolveIonToken(),
@@ -252,7 +254,6 @@ export const createCesiumSlice: StateCreator<CesiumSlice & CesiumCrossSliceState
   cesiumPlacementEditMode: false,
   cesiumPlacementDraftModelId: null,
   cesiumPlacementDraft: null,
-
   // The world context streams imagery and terrain from an outside service; a host can switch that off (`lib/features`).
   setCesiumAvailable: (wanted) => set((s) => {
     const available = wanted && isFeatureEnabled('privacy.third-party');
@@ -328,6 +329,11 @@ export const createCesiumSlice: StateCreator<CesiumSlice & CesiumCrossSliceState
       cesiumTerrainSaveHeight: null,
       cesiumTerrainClipY: null,
     });
+  },
+  setGroundXrayEnabled: (enabled) => set({ groundXrayEnabled: enabled }),
+  setGroundOpacity: (opacity) => {
+    if (!Number.isFinite(opacity)) return;
+    set({ groundOpacity: Math.max(MIN_GROUND_OPACITY, Math.min(MAX_GROUND_OPACITY, Math.round(opacity))) });
   },
   setCesiumTerrainEnabled: (enabled) => {
     clearTerrainElevationCache();

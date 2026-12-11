@@ -12,8 +12,9 @@ interface ImportMetaEnv {
    * refuses to start without it.
    */
   readonly VITE_VIEWER_CONFIG_URL?: string;
-  /** Local OCI registry demo, using the development server's same-origin proxy. */
-  readonly VITE_REGISTRY_ENABLED?: string;
+  /** Fork: `ifclite` = upstream's look; unset or `classic` = the fork's v7.0 look (`lib/ui-look.ts`). */
+  readonly VITE_UI_LOOK?: string;
+  /** Enable OCI file stores and the local registry demo's development proxy. */
   readonly VITE_REGISTRY_ADDRESS?: string;
   /** Enable reviewed model reports only after the report service is deployed and qualified. */
   readonly VITE_MODEL_REPORTS_ENABLED?: string;

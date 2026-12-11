@@ -9,10 +9,11 @@
  */
 
 import type { PropertySet, Property, QuantitySet, Quantity } from '@ifc-lite/data';
-import { isWhollyNumeric, parsePropertyValue } from '@ifc-lite/encoding';
+import { isWhollyNumeric, numberUnlessBlank, parsePropertyValue } from '@ifc-lite/encoding';
 import { resolveSourceSet } from './source-set.js';
 import { compileNameMatcher } from './name-pattern.js';
 import { getWorldCoordinateValue, extractGeometryColumnValue } from './geometry-column.js';
+import { openingDimensionQuantity } from './opening-dimension.js';
 import { withAggregateInheritance } from './condition-inherit.js';
 import { getAttributeValue } from './entity-attributes.js';
 import type {
@@ -278,14 +279,10 @@ export function matchesCondition(
       return !equalsIgnoringBooleanCase(actualValue, condition.value);
     case 'contains':
       return String(actualValue).toLowerCase().includes(String(condition.value).toLowerCase());
-    case 'gt':
-      return Number(actualValue) > Number(condition.value);
-    case 'lt':
-      return Number(actualValue) < Number(condition.value);
-    case 'gte':
-      return Number(actualValue) >= Number(condition.value);
-    case 'lte':
-      return Number(actualValue) <= Number(condition.value);
+    case 'gt': return numberUnlessBlank(actualValue) > numberUnlessBlank(condition.value);
+    case 'lt': return numberUnlessBlank(actualValue) < numberUnlessBlank(condition.value);
+    case 'gte': return numberUnlessBlank(actualValue) >= numberUnlessBlank(condition.value);
+    case 'lte': return numberUnlessBlank(actualValue) <= numberUnlessBlank(condition.value);
     default:
       return false;
   }
@@ -574,7 +571,7 @@ function extractColumnValues(
       }
       case 'quantity': {
         let quant = findQuantityEntry(qsets ?? [], col.psetName ?? '', col.propertyName);
-        if (!quant) quant = findQuantityEntry(getTypeQsets(), col.psetName ?? '', col.propertyName);
+        if (!quant) quant = findQuantityEntry(getTypeQsets(), col.psetName ?? '', col.propertyName) ?? openingDimensionQuantity(entityId, col.psetName ?? '', col.propertyName, provider);
         values[i] = quant ? formatQuantityValue(quant.value, quant.type) : null;
         if (quant && columnMeta[i].quantityType === undefined) columnMeta[i].quantityType = quant.type;
         break;
@@ -646,7 +643,7 @@ function getQuantityValue(
   provider: ListDataProvider,
 ): CellValue {
   const quant = findQuantityEntry(provider.getQuantitySets(entityId), qsetName, quantName)
-    ?? findQuantityEntry(provider.getTypeQuantitySets?.(entityId) ?? [], qsetName, quantName);
+    ?? findQuantityEntry(provider.getTypeQuantitySets?.(entityId) ?? [], qsetName, quantName) ?? openingDimensionQuantity(entityId, qsetName, quantName, provider);
   return quant ? formatQuantityValue(quant.value, quant.type) : null;
 }
 
@@ -716,8 +713,9 @@ function findQuantityEntry(qsets: QuantitySet[], qsetName: string, quantName: st
 }
 
 function formatQuantityValue(value: number, _type: number): CellValue {
-  // Return raw number to preserve numeric sorting.
-  // Display formatting (locale, units) is handled by the UI layer.
+  // Non-finite (an unresolved member Unit) has no number to show; otherwise return
+  // the raw number to preserve numeric sorting (display formatting is the UI's).
+  if (!Number.isFinite(value)) return null;
   return value;
 }
 

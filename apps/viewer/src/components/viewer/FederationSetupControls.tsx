@@ -18,7 +18,7 @@
  */
 
 import { isFeatureEnabled } from '@/lib/features';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, Anchor, Check, FileWarning } from 'lucide-react';
 import {
   Dialog,
@@ -32,7 +32,8 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { useTranslation } from '@/i18n';
 import type { TranslationKey } from '@/i18n';
-import { useFederationSetup } from '@/hooks/useFederationSetup';
+import { useFederationSetup, type FederationSetupSnapshot } from '@/hooks/useFederationSetup';
+import { useViewerStore } from '@/store';
 import {
   parseFederationSetupFile,
   type FederationSetupFile,
@@ -56,7 +57,20 @@ function confidenceBadge(match: FederationSetupSlotMatch): { labelKey: Translati
   }
 }
 
-export function FederationSetupControls() {
+export interface FederationSetupControlsProps {
+  /** True when mounted by `FederationSetupControlsHost`, which owns the window listeners and first picker. */
+  hostManaged?: boolean;
+  /** Setup JSON file picked through the host's synchronous `<input type="file">`. */
+  initialSetupFile?: { file: File; seq: number } | null;
+  /** Receives Save snapshots queued by the host as well as later requests. */
+  registerSaveHandler?: (handler: (snapshot: FederationSetupSnapshot) => void) => () => void;
+}
+
+export function FederationSetupControls({
+  hostManaged = false,
+  initialSetupFile = null,
+  registerSaveHandler,
+}: FederationSetupControlsProps = {}) {
   const { t } = useTranslation();
   const enabled = isFeatureEnabled('files.federation-setup');
   const { exportFederationSetup, matchFederationSetup, applyFederationSetup } = useFederationSetup();
@@ -66,18 +80,33 @@ export function FederationSetupControls() {
   const [pendingSetup, setPendingSetup] = useState<FederationSetupFile | null>(null);
   const [matches, setMatches] = useState<FederationSetupSlotMatch[] | null>(null);
   const [applying, setApplying] = useState(false);
+  // Each read answers for the pick that started it. A newer setup pick
+  // supersedes a setup read still in flight. Once the new setup is accepted, a
+  // match for the old one is dropped, shown or in flight.
+  // A refused file leaves the current setup and its match alone.
+  const setupPick = useRef(0);
+  const matchPick = useRef(0);
+  const handledSetupSeq = useRef(0);
+  const saveTail = useRef(Promise.resolve());
 
-  const handleSave = useCallback(() => {
-    void exportFederationSetup().then((result) => {
+  const handleSave = useCallback((snapshot: FederationSetupSnapshot) => {
+    // Fingerprinting reads the source asynchronously. Finish each download
+    // before starting the next so a later request cannot overtake it.
+    saveTail.current = saveTail.current.then(async () => {
+      const result = await exportFederationSetup(snapshot);
       if (!result.ok) toast.error(result.error);
       else toast.success(t('federationSetupControls.saved'));
-    });
+    }).catch((error: unknown) => { toast.error(String(error)); });
   }, [exportFederationSetup, t]);
+
+  useLayoutEffect(() => {
+    if (enabled) return registerSaveHandler?.(handleSave);
+  }, [enabled, registerSaveHandler, handleSave]);
 
   useEffect(() => {
     // The palette and ribbon rows are gated; the events they dispatch are too.
-    if (!enabled) return;
-    const onSave = () => handleSave();
+    if (!enabled || hostManaged) return;
+    const onSave = () => handleSave(useViewerStore.getState());
     const onOpen = () => setupFileInputRef.current?.click();
     window.addEventListener(EVENT_SAVE, onSave);
     window.addEventListener(EVENT_OPEN, onOpen);
@@ -85,18 +114,19 @@ export function FederationSetupControls() {
       window.removeEventListener(EVENT_SAVE, onSave);
       window.removeEventListener(EVENT_OPEN, onOpen);
     };
-  }, [enabled, handleSave]);
+  }, [enabled, hostManaged, handleSave]);
 
-  const handleSetupFileSelected = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const processSetupFile = useCallback((file: File) => {
+    const pick = ++setupPick.current;
     void file.text().then((text) => {
+      if (pick !== setupPick.current) return;
       const result = parseFederationSetupFile(text);
       if (!result.ok) {
         toast.error(t('federationSetupControls.invalid', { reason: result.error }));
         return;
       }
+      matchPick.current++;
+      setMatches(null);
       setPendingSetup(result.setup);
       toast.info(
         t('federationSetupControls.pickSources', { count: result.setup.slots.length }),
@@ -105,11 +135,29 @@ export function FederationSetupControls() {
     });
   }, [t]);
 
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    if (initialSetupFile && initialSetupFile.seq !== handledSetupSeq.current) {
+      handledSetupSeq.current = initialSetupFile.seq;
+      processSetupFile(initialSetupFile.file);
+    }
+  }, [enabled, initialSetupFile, processSetupFile]);
+
+  const handleSetupFileSelected = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    processSetupFile(file);
+  }, [processSetupFile]);
+
   const handleModelFilesSelected = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = '';
     if (!pendingSetup || files.length === 0) return;
-    void matchFederationSetup(pendingSetup, files).then(setMatches);
+    const pick = ++matchPick.current;
+    void matchFederationSetup(pendingSetup, files).then((found) => {
+      if (pick === matchPick.current) setMatches(found);
+    });
   }, [pendingSetup, matchFederationSetup]);
 
   const closeReview = useCallback(() => {
@@ -120,9 +168,11 @@ export function FederationSetupControls() {
   const handleApply = useCallback(() => {
     if (!matches || !pendingSetup) return;
     setApplying(true);
+    const pick = matchPick.current;
     void applyFederationSetup(pendingSetup, matches).then((result) => {
       setApplying(false);
-      closeReview();
+      // A setup accepted while this one was restoring is not this review's to close.
+      if (pick === matchPick.current) closeReview();
       // #8566: a found file can be refused by the canonical loader. Preserve
       // its reason even when no slot succeeds; missing sources are separate.
       const parts: string[] = [t('federationSetupControls.result.restored', {
@@ -143,14 +193,14 @@ export function FederationSetupControls() {
 
   return (
     <>
-      <ModelTagsCommand />
-      {enabled && <><input
+      {!hostManaged && <ModelTagsCommand />}
+      {enabled && <>{!hostManaged && <input
         ref={setupFileInputRef}
         type="file"
         accept=".json,application/json"
         className="hidden"
         onChange={handleSetupFileSelected}
-      />
+      />}
       <input
         ref={modelFilesInputRef}
         type="file"
@@ -186,7 +236,7 @@ export function FederationSetupControls() {
             })}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={closeReview} disabled={applying}>{t('federationSetupControls.cancel')}</Button>
+            <Button variant="outline" onClick={closeReview} disabled={applying}>{t('common.cancel')}</Button>
             <Button
               onClick={handleApply}
               disabled={applying || !matches?.some((m) => m.file !== null)}
@@ -199,5 +249,3 @@ export function FederationSetupControls() {
     </>
   );
 }
-
-export default FederationSetupControls;

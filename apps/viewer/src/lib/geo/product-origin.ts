@@ -13,7 +13,12 @@ interface Point3 {
 }
 
 function entityRef(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const match = /^#(\d+)$/.exec(value.trim());
+    if (match) return Number(match[1]);
+  }
+  return null;
 }
 
 function triple(value: unknown): Point3 | null {
@@ -109,6 +114,15 @@ export function resolveProductOriginMeters(
   productId: number,
   { strictDirections = false }: { strictDirections?: boolean } = {},
 ): Point3 | null {
+  return resolveProductPlacementMeters(store, productId, strictDirections)?.origin ?? null;
+}
+
+/** Keep the product's own Z alongside its origin after composing the parent placements. */
+export function resolveProductPlacementMeters(
+  store: IfcDataStore,
+  productId: number,
+  strictDirections = false,
+): { origin: Point3; localZ: number } | null {
   const product = store.getEntity(productId);
   const placementId = entityRef(product?.attributes?.[5]);
   if (placementId === null) return null;
@@ -118,6 +132,7 @@ export function resolveProductOriginMeters(
   const walked = walkPlacementChain(placementId, (id) => entityRef(store.getEntity(id)?.attributes?.[0]));
   if (walked.end === 'cycle') return null;
   let point: Point3 = { x: 0, y: 0, z: 0 };
+  let localZ = 0;
   for (const id of walked.ids) {
     const placement = store.getEntity(id);
     if (!placement || String(placement.type).toUpperCase() !== 'IFCLOCALPLACEMENT') return null;
@@ -126,8 +141,12 @@ export function resolveProductOriginMeters(
     const resolved = applyRelativePlacement(store, relativePlacementId, point, strictDirections);
     if (!resolved) return null;
     point = resolved;
+    if (id === placementId) localZ = point.z;
   }
 
   const scale = getIfcLengthUnitScale(store);
-  return { x: point.x * scale, y: point.y * scale, z: point.z * scale };
+  return {
+    origin: { x: point.x * scale, y: point.y * scale, z: point.z * scale },
+    localZ: localZ * scale,
+  };
 }

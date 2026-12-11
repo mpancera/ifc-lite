@@ -29,6 +29,7 @@ import { pickViewportAppearanceFace, viewportFacePickError } from './appearance/
 import { resolve as translate } from '@/i18n/registry';
 import { refuseCaptureHeldPick } from '@/lib/viewport-capture';
 import { isGeometryRestoreHeld } from '@/lib/pick-gating';
+import { tryPhotorealFocusPick } from '@/lib/photoreal/photoreal-focus-picker';
 export { setViewportInteractionCursor } from './useViewportCursor.js';
 export {
   handleAddElementHover, handleAddElementDrop, commitAddElementSlabPolygon, rendererPointToIfcStoreyLocal,
@@ -116,6 +117,12 @@ export async function handleSelectionClick(ctx: MouseHandlerContext, e: MouseEve
   if (tool === 'addElement') { await handleAddElementClick(ctx, x, y); return; }
 
   if (runToolAt(ctx, tool, x, y, () => routeCommandPointer(ctx, 'down', x, y, e))) return;
+
+  if (tool === 'select' && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey
+    && tryPhotorealFocusPick(canvas, x, y)) {
+    ctx.lastClickTimeRef.current = 0; ctx.lastClickPosRef.current = null;
+    return;
+  }
 
   fieldTelemetry?.noteInspectClick(e.timeStamp); // #6961 ifc_inspect: sampled click -> properties shown
   const now = Date.now();

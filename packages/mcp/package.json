@@ -1,6 +1,6 @@
 {
   "name": "@ifc-lite/mcp",
-  "version": "0.32.0",
+  "version": "0.38.0",
   "mcpName": "io.github.LTplus-AG/ifc-lite",
   "description": "Model Context Protocol server for ifc-lite — agent-native BIM via MCP (stdio + Streamable HTTP)",
   "type": "module",
@@ -69,30 +69,34 @@
     "@ifc-lite/ifcx": "workspace:^",
     "@ifc-lite/merge": "workspace:^",
     "@ifc-lite/mutations": "workspace:^",
+    "@ifc-lite/oci": "workspace:^",
     "@ifc-lite/parser": "workspace:^",
     "@ifc-lite/query": "workspace:^",
     "@ifc-lite/rhino3dm": "workspace:^",
     "@ifc-lite/rules": "workspace:^",
+    "@ifc-lite/sandbox": "workspace:^",
     "@ifc-lite/sdk": "workspace:^",
     "@ifc-lite/viewer-core": "workspace:^",
     "@ifc-lite/wasm": "workspace:^",
+    "@modelcontextprotocol/server": "^2.4.0",
     "cross-spawn": "^7.0.6",
     "ws": "^8.23.0",
     "yjs": "^13.6.33"
   },
   "devDependencies": {
-    "@a2ui/web_core": "0.15.0",
+    "@a2ui/web_core": "0.16.1",
     "@mergifyio/vitest": "^2026.11.8",
     "@types/cross-spawn": "^6.0.6",
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.2",
-    "esbuild": "catalog:",
+    "ajv": "^8.17.1",
+    "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "typescript": "^6.0.3",
     "vitest": "^5.1.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "license": "MPL-2.0",
   "author": "Louis True",

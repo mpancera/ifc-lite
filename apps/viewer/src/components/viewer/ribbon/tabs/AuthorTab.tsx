@@ -1,6 +1,8 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+import { useTransientMutationDenialReason } from '@/hooks/useMutationDenialReason';
+import { mutationDenialKey } from '@/store/mutation-permission';
 import { hasWorkspaceHistory } from '@/lib/model-placement/history';
 
 /**
@@ -10,8 +12,9 @@ import { hasWorkspaceHistory } from '@/lib/model-placement/history';
  * toolbar (viewer/commenter roles cannot unlock authoring).
  */
 
-import { Extension, EditProperty, ImportData, Undo, Redo, Appearance, Layer } from '@/icons';
+import { Extension, EditProperty, ImportData, Undo, Redo, Appearance, Layer, Changes } from '@/icons';
 import { useViewerStore } from '@/store';
+import { hasUnboundedStreamingModel } from '@/store/unboundedStreaming';
 import { useTranslation } from '@/i18n';
 import { usePersistentToolHosts } from '../../PersistentToolHosts';
 import { useWorkspacePanelControls } from '../../toolbar/useWorkspacePanelControls';
@@ -24,7 +27,6 @@ import { RibbonCommandLargeButton, RibbonCommandSmallButton } from '../command-b
 import { anyRibbonCommandAvailable } from '../../surface-command-features';
 import { AUTHOR_GROUPS } from '../ribbon-tabs';
 
-const EDIT_ACTIVE_CLASS = 'bg-overlay-accent-soft text-foreground ring-1 ring-inset ring-overlay-accent/50';
 
 export function AuthorTab() {
   const { t } = useTranslation();
@@ -36,12 +38,16 @@ export function AuthorTab() {
   // changes. null role = single-user, always editable.
   const collabEditRole = useViewerStore((state) => state.collabRole);
   const loading = useViewerStore(state => state.loading);
+  const unboundedStreaming = useViewerStore((state) => hasUnboundedStreamingModel(state.models));
+  const unboundedTooltip = unboundedStreaming ? t(mutationDenialKey('unbounded-read-only')) : undefined;
   const canEditInSession =
     collabEditRole === null || collabEditRole === 'editor' || collabEditRole === 'admin';
 
   // Undo/redo replay authoring mutations, so they honour the same collab
   // role gate as edit mode.
   const hasUndo = useViewerStore(state => hasWorkspaceHistory(state, 'undo'));
+  const denial = useTransientMutationDenialReason();
+  const historyTooltip = denial ? t(mutationDenialKey(denial)) : undefined;
   const canUndo = canEditInSession && hasUndo;
   const hasRedo = useViewerStore(state => hasWorkspaceHistory(state, 'redo'));
   const canRedo = canEditInSession && hasRedo;
@@ -70,11 +76,15 @@ export function AuthorTab() {
               commandId="author:undo"
               icon={Undo}
               disabled={!canUndo}
+              aria-disabled={denial ? true : undefined}
+              tooltip={historyTooltip}
             />
             <RibbonCommandSmallButton
               commandId="author:redo"
               icon={Redo}
               disabled={!canRedo}
+              aria-disabled={denial ? true : undefined}
+              tooltip={historyTooltip}
             />
             {/* Change sets (#6232 D4): which named set new edits land in. */}
             <RibbonCommandSmallButton
@@ -82,6 +92,12 @@ export function AuthorTab() {
               icon={Layer}
               active={activeWorkspacePanels.has('changeSets')}
               commandContext={{ activateRightPanel: () => useViewerStore.getState().toggleWorkspacePanel('changeSets', 'ribbon') }}
+            />
+            <RibbonCommandSmallButton
+              commandId="panel:changes"
+              icon={Changes}
+              active={activeWorkspacePanels.has('changes')}
+              commandContext={{ activateRightPanel: () => useViewerStore.getState().toggleWorkspacePanel('changes', 'ribbon') }}
             />
           </RibbonSmallStack>
         </RibbonGroup>
@@ -91,13 +107,12 @@ export function AuthorTab() {
         <>
           {divider('create')}
 
-          <RibbonGroup label={t('ribbon.author.createGroup')}>
+          <RibbonGroup label={t('ribbon.author.surfaceGroup')}>
             <RibbonCommandLargeButton
               commandId="panel:appearance"
               icon={Appearance}
               tooltip={t('ribbon.author.appearanceTooltip')}
               active={activeWorkspacePanels.has('appearance')}
-              activeClassName={EDIT_ACTIVE_CLASS}
               commandContext={{ activateRightPanel: () => handleToggleRightPanel('appearance') }}
             />
           </RibbonGroup>
@@ -108,15 +123,21 @@ export function AuthorTab() {
         <>
           {divider('properties')}
 
-          <RibbonGroup label={t('ribbon.author.propertiesGroup')}>
+          <RibbonGroup label={t('common.properties')}>
             <RibbonSmallStack>
               <RibbonCommandSmallButton commandId="author:bulk-properties" icon={EditProperty}
-                disabled={loading || !hasData || !canEditInSession || !toolHosts.openBulkProperties} commandContext={event => {
+                disabled={loading || !hasData || !canEditInSession || !toolHosts.openBulkProperties}
+                aria-disabled={unboundedStreaming || undefined}
+                tooltip={unboundedTooltip}
+                commandContext={event => {
                   const launcher = event.currentTarget;
                   return { ...toolHosts, openBulkProperties: () => toolHosts.openBulkProperties?.(launcher) };
                 }} />
               <RibbonCommandSmallButton commandId="author:import-data" icon={ImportData}
-                disabled={loading || !hasData || !canEditInSession || !toolHosts.openImportData} commandContext={event => {
+                disabled={loading || !hasData || !canEditInSession || !toolHosts.openImportData}
+                aria-disabled={unboundedStreaming || undefined}
+                tooltip={unboundedTooltip}
+                commandContext={event => {
                   const launcher = event.currentTarget;
                   return { ...toolHosts, openImportData: () => toolHosts.openImportData?.(launcher) };
                 }} />

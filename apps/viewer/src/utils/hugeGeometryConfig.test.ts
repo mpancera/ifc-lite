@@ -8,6 +8,7 @@ import { configureDrawStream, getDrawStreamConfig, HUGE_GEOMETRY_DRAW_STREAM } f
 import { configureGpuInstancing, isGpuInstancingEnabled } from './gpuInstancingConfig.js';
 import { activePerfFlags, recordAppliedPerfFlag } from '../lib/perf/flags-applied.js';
 import { forgetAppliedRenderPaths, isHugeGeometryEnabled } from './hugeGeometryConfig.js';
+import { PERF_FLAGS } from '../lib/perf/flags.js';
 
 const g = globalThis as Record<string, unknown>;
 
@@ -16,23 +17,23 @@ function setSearch(search: string): void {
 }
 
 afterEach(() => {
-  for (const name of ['__IFC_LITE_HUGE', '__IFC_LITE_M6__', '__IFC_LITE_GPU_INSTANCING']) delete g[name];
-  recordAppliedPerfFlag('drawStream', undefined); recordAppliedPerfFlag('gpuInstancing', undefined);
+  for (const name of ['__IFC_LITE_HUGE', '__IFC_LITE_GPU_INSTANCING']) delete g[name];
+  recordAppliedPerfFlag('gpuInstancing', undefined);
   Reflect.deleteProperty(globalThis, 'location');
 });
 
 describe('huge-geometry umbrella', () => {
-  it('is off with no flag set and leaves both paths off', () => {
+  it('is off with no flag set and leaves arenas, HLOD and GPU instancing off', () => {
     assert.equal(isHugeGeometryEnabled(), false);
-    assert.equal(getDrawStreamConfig().stream, false);
+    assert.deepEqual([getDrawStreamConfig().arena, getDrawStreamConfig().hlod], [false, false]);
     assert.equal(isGpuInstancingEnabled(), false);
   });
 
-  it('turns on the stream, arenas, HLOD, highlight index and GPU instancing, not the frame budget', () => {
+  it('turns on the stream\'s arenas and HLOD and GPU instancing, not the frame budget', () => {
     setSearch('?perf.huge=1');
     const config = getDrawStreamConfig();
     assert.deepEqual(config, { ...HUGE_GEOMETRY_DRAW_STREAM });
-    assert.deepEqual([config.stream, config.arena, config.hlod, config.hlIndex, config.bundles, config.budgetMs], [true, true, true, true, true, 0]);
+    assert.deepEqual([config.arena, config.hlod, config.bundles, config.budgetMs], [true, true, true, 0]);
     assert.equal(isGpuInstancingEnabled(), true);
   });
 
@@ -40,35 +41,30 @@ describe('huge-geometry umbrella', () => {
     g.__IFC_LITE_HUGE = 1;
     setSearch('?m6.hlod=0&perf.gpuInstancing=0');
     const config = getDrawStreamConfig();
-    assert.deepEqual([config.stream, config.arena, config.hlod], [true, true, false]);
+    assert.deepEqual([config.arena, config.hlod], [true, false]);
     assert.equal(isGpuInstancingEnabled(), false);
   });
 });
 
-describe('PostHog ramps for the huge-geometry paths', () => {
+describe('kill switch for GPU instancing under the umbrella', () => {
   const posthog = (values: Record<string, unknown>) => (key: string) => values[key];
 
-  it('turns each path on from its ramp when nothing else is set', () => {
-    assert.equal(getDrawStreamConfig(posthog({ 'perf-draw-stream': true })).stream, true);
-    assert.equal(isGpuInstancingEnabled(posthog({ 'perf-gpu-instancing': true })), true);
+  it('keeps the path off by default even when the retained PostHog binding has a value', () => {
+    assert.equal(isGpuInstancingEnabled(posthog({ 'perf-gpu-instancing': true })), false);
   });
 
-  it('keeps each path off when its ramp says false or has no value', () => {
-    assert.equal(getDrawStreamConfig(posthog({ 'perf-draw-stream': false })).stream, false);
+  it('keeps the path off when the retained PostHog binding is false or unset', () => {
     assert.equal(isGpuInstancingEnabled(posthog({ 'perf-gpu-instancing': false })), false);
-    assert.equal(getDrawStreamConfig(posthog({})).stream, false);
     assert.equal(isGpuInstancingEnabled(posthog({})), false);
   });
 
-  it('lets the umbrella beat a ramp that is off for this user', () => {
+  it('lets the umbrella turn on the path', () => {
     setSearch('?perf.huge=1');
-    assert.equal(getDrawStreamConfig(posthog({ 'perf-draw-stream': false })).stream, true);
     assert.equal(isGpuInstancingEnabled(posthog({ 'perf-gpu-instancing': false })), true);
   });
 
   it('lets an explicit flag beat the ramp', () => {
-    setSearch('?m6.stream=0&perf.gpuInstancing=0');
-    assert.equal(getDrawStreamConfig(posthog({ 'perf-draw-stream': true })).stream, false);
+    setSearch('?perf.gpuInstancing=0');
     assert.equal(isGpuInstancingEnabled(posthog({ 'perf-gpu-instancing': true })), false);
   });
 });
@@ -80,9 +76,7 @@ describe('telemetry arms report what the renderer applied', () => {
   it('reports no arm for a session that ran the default paths', () => {
     console.log = () => {};
     try { configureDrawStream(renderer); configureGpuInstancing(renderer); } finally { console.log = log; }
-    const arms = activePerfFlags();
-    assert.equal(arms.drawStream, undefined);
-    assert.equal(arms.gpuInstancing, undefined);
+    assert.equal(activePerfFlags().gpuInstancing, undefined);
   });
 
   it('reports the umbrella-applied paths as on (no PostHog re-read)', () => {
@@ -90,7 +84,8 @@ describe('telemetry arms report what the renderer applied', () => {
     console.log = () => {};
     try { configureDrawStream(renderer); configureGpuInstancing(renderer); } finally { console.log = log; }
     const arms = activePerfFlags();
-    assert.deepEqual([arms.drawStream, arms.gpuInstancing, arms.hugeGeometry], ['true', 'true', 'true']);
+    assert.deepEqual([arms.gpuInstancing, arms.hugeGeometry], ['true', 'true']);
+    assert.equal('drawStream' in arms, false, 'the always-on stream has no arm');
   });
 
   it('reports a refused switch as off', () => {
@@ -104,14 +99,18 @@ describe('telemetry arms report what the renderer applied', () => {
     console.log = () => {};
     try { configureDrawStream(renderer); configureGpuInstancing(renderer); } finally { console.log = log; }
     setSearch('');
-    assert.equal(activePerfFlags().drawStream, 'true', 'still the applied value while the renderer lives');
+    assert.equal(activePerfFlags().gpuInstancing, 'true', 'still the applied value while the renderer lives');
     forgetAppliedRenderPaths(); // Viewport teardown
-    const arms = activePerfFlags();
-    assert.deepEqual([arms.drawStream, arms.gpuInstancing], [undefined, undefined]);
+    assert.equal(activePerfFlags().gpuInstancing, undefined);
   });
 
   it('keeps the umbrella for an unrecognised explicit value', () => {
     setSearch('?perf.huge=1&perf.gpuInstancing=maybe');
     assert.equal(isGpuInstancingEnabled(), true);
   });
+});
+
+it('retires the viewer raster HDR qualification flag (#13207)', () => {
+  const registeredIds: readonly string[] = PERF_FLAGS.map(({ id }) => id);
+  assert.equal(registeredIds.includes('rasterHdr'), false);
 });

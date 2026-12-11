@@ -11,8 +11,9 @@ npm install @ifc-lite/charts
 ## Usage
 
 ```ts
-import { aggregate, elementFieldColumnId, elementsDataset, idsForCategories, categoriesForIds, renderChartSvg } from '@ifc-lite/charts';
+import { aggregate, elementFieldColumnId, elementsDataset, idsForCategories, categoriesForIds } from '@ifc-lite/charts';
 import type { ChartSpec, ElementFieldBinding } from '@ifc-lite/charts';
+import { renderChartSvg } from '@ifc-lite/charts/render';
 
 // One row per element instance with IfcType / Storey / Model / Name, straight
 // off the columnar entity table; `toGlobalId` is the host's own local → renderer id resolver.
@@ -42,11 +43,19 @@ const compactSvg = renderChartSvg({ aggregation: agg, width: 640, height: 400, p
 
 ## Features
 
+Import the option builder, theme and SVG renderer from `@ifc-lite/charts/render`.
+The same entry exposes `registerEChartsModules` for consumers that initialize ECharts directly.
+A static import loads them when the importing module loads; for on-demand loading,
+use a dynamic `import('@ifc-lite/charts/render')`. Importing the root entry also
+re-exports these modules, so keeping ECharts out of a root-only import requires a
+bundler that tree-shakes unused re-exports (enabled via `"sideEffects": false`).
+
 - `aggregate(spec, dataset, { slice, palette })`: count / sum by one dimension, optionally stacked by a second; `topN` + `Other`; histogram bins (Sturges default); ISO-week `timeline` for date columns; a `slice` of ids to cross-filter one chart by another; colours assigned by label and kept across re-aggregations
 - `elementsDataset(models, fields?)`: the elements source without a query engine — one typed-array pass over the entity table and spatial hierarchy, optionally materializing requested IFC fields and live storey labels through host readers
 - `elementFieldColumnId` / `elementFieldLabel` / `normalizeElementFieldValue`: collision-free persisted field identities and scalar normalization for IFC attributes, properties, quantities, material, classification, defining type and spatial container (`ElementFieldBinding`)
 - `buildEChartsOption` / `renderChartSvg`: ECharts options with persistent multi-select and emphasis blur, and SSR SVG output
-- `validateDashboardSpec` / `isDashboardSpec` / `isReportSpec`: structural validation of saved dashboards and report templates (`DashboardSpec`, `ReportSpec`)
+- `idsForItems` / `itemsForIds`: the stacked-chart versions of `idsForCategories` / `categoriesForIds`, so a stacked segment selects only its own series' share
+- `validateDashboardSpec` / `isDashboardSpec` / `isReportSpec`: structural validation of saved dashboards and report templates (`DashboardSpec`, `ReportSpec`); `validateChartSpec` checks one copied or imported chart, and `migrateDashboardSpec` promotes a version-1 dashboard read from storage to version 2
 
 Both rendering functions accept an optional `fontSize` (6–24, default 12).
 It scales axes, legends, data labels, titles and the count display, including

@@ -58,12 +58,15 @@ import {
 } from '@ifc-lite/diff';
 import { extractProjectUnits, spatialContainerPath, type IfcDataStore } from '@ifc-lite/parser';
 import type { EntityWorldAabb, MeshData } from '@ifc-lite/geometry';
+import { AABBUtils } from '@ifc-lite/spatial';
+import type { AnalysisEvidence } from '@/services/opfs-cache/opfs-analysis-evidence';
 import { authoredKeyOwnerIds, comparableObjectIds, isProductClass } from './compareScope.js';
 import { resolveAuthoredKeys } from './authoredKeys.js';
 import type { ExtractedPropertySets } from './comparePropertySets.js';
 import { buildDataInput } from './buildDataInput.js';
 export { AUTHORED_KEY_PREFIX } from './authoredKeys.js';
 import { worldPlacementFingerprint, type PlacementComposeCache } from './worldPlacement.js';
+import { yieldForPaint } from '@ifc-lite/data';
 
 /**
  * Adapter handle threaded through the diff onto each {@link CompareDiffEntry}.
@@ -103,6 +106,8 @@ export interface BuildFingerprintsModel {
   store: IfcDataStore;
   /** Tessellated meshes. Express ids are federation-global (`local + idOffset`). */
   meshes: readonly MeshData[];
+  /** OPFS records primary-load evidence in the source IFC's local express IDs. */
+  cachedFlatGeometry?: AnalysisEvidence['flat'];
   /**
    * Geometry-diff hashes for instanced-ONLY entities (#924) — repeated opaque
    * geometry that GPU-instancing took off the flat `meshes` array, so it carries
@@ -201,10 +206,9 @@ export async function buildEntityFingerprints(
   // The engine's `GeometryHash` admits both, and the prefix keeps the two
   // value spaces disjoint.
   const geometryByLocalId = new Map<number, bigint | string | undefined>();
-  // local express id → the entity's absolute world box (#1891). No
-  // first-wins arbitration like the hash needs: the box is per ENTITY, so every
-  // submesh of one entity carries the identical object off a single wasm pass
-  // and there is nothing for two submeshes to disagree about.
+  // local express id → the entity's absolute world box (#1891). WASM normally
+  // gives every piece the same whole-entity box. Union distinct piece boxes,
+  // as the OPFS snapshot writer does.
   const aabbByLocalId = new Map<number, EntityWorldAabb>();
   // local express id → proved enclosed volume (#1993). Per ENTITY like the box,
   // so no arbitration between submeshes — and emphatically NOT a sum over them:
@@ -218,10 +222,24 @@ export async function buildEntityFingerprints(
     } else if (geometryByLocalId.get(localId) === undefined && mesh.geometryHash !== undefined) {
       geometryByLocalId.set(localId, mesh.geometryHash);
     }
-    if (mesh.geometryAabb) aabbByLocalId.set(localId, mesh.geometryAabb);
+    if (mesh.geometryAabb) {
+      const previous = aabbByLocalId.get(localId);
+      if (previous !== mesh.geometryAabb) {
+        aabbByLocalId.set(localId, previous ? AABBUtils.union(previous, mesh.geometryAabb) : mesh.geometryAabb);
+      }
+    }
     if (volumesTrusted && mesh.geometryVolume !== undefined) {
       volumeByLocalId.set(localId, mesh.geometryVolume);
     }
+  }
+  // A GPU-only reopen stores the original evidence without reading triangle
+  // data. Map.has preserves resident evidence even when hashing is disabled.
+  if (model.cachedFlatGeometry) for (const mesh of model.cachedFlatGeometry) {
+    const localId = mesh.expressId;
+    if (geometryByLocalId.has(localId) || store.entities.getTypeName(localId) === 'Unknown') continue;
+    geometryByLocalId.set(localId, mesh.geometryHash);
+    if (mesh.geometryAabb) aabbByLocalId.set(localId, mesh.geometryAabb);
+    if (volumesTrusted && mesh.geometryVolume !== undefined) volumeByLocalId.set(localId, mesh.geometryVolume);
   }
   // Fold in instanced-only entities (#924): repeated opaque geometry GPU-instancing
   // took off the flat `meshes` array. They have no MeshData, so they'd be absent
@@ -296,7 +314,7 @@ export async function buildEntityFingerprints(
     // periodically or the whole placement pass blocks the main thread before
     // the first fingerprint yield is ever reached.
     if (++scanned % 1500 === 0) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await yieldForPaint();
     }
   }
 
@@ -362,7 +380,7 @@ export async function buildEntityFingerprints(
     // the viewport stays responsive and the "Comparing…" spinner keeps
     // animating instead of the UI freezing (#924).
     if (++processed % 1500 === 0) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await yieldForPaint();
     }
   }
 
@@ -372,7 +390,7 @@ export async function buildEntityFingerprints(
   for (let start = 0; start < inputs.length; start += 1500) {
     const hashes = buildFingerprintBatch(inputs.slice(start, start + 1500));
     for (let i = 0; i < hashes.length; i++) Object.assign(fingerprints[start + i], hashes[i]);
-    if (start + 1500 < inputs.length) await new Promise((resolve) => setTimeout(resolve, 0));
+    if (start + 1500 < inputs.length) await yieldForPaint();
   }
   return fingerprints;
 }

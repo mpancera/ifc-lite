@@ -4,8 +4,8 @@
 
 /**
  * A node:test reporter that writes, as a JSON array, every test FILE whose
- * run completed. Used by scripts/viewer-concurrency-probe.mjs to count what
- * actually ran rather than what was selected.
+ * run completed. The viewer test shards in test.yml use its `durations`
+ * format to weigh each file for shard packing.
  *
  * It reads the FILE-level event, not the tests'. A test's `data.file` is where
  * `test()` was CALLED, so a test declared in a shared helper (apps/viewer's
@@ -16,16 +16,25 @@
  * file, a skip-only file and a file that crashed on import.
  *
  * It writes once, when the run ends. A runner killed mid-shard writes
- * nothing, which the probe reads as zero files reported.
+ * nothing.
  *
  *   --test-reporter=<this file> --test-reporter-destination=<out.json>
+ * With TEST_FILE_REPORT_FORMAT=durations, report viewer-relative paths and
+ * each file's duration in seconds using the same file-level events.
  */
+import { relative } from 'node:path';
+
 export default async function* testFileReporter(source) {
-  const files = new Set();
+  const files = new Map();
+  const durations = process.env.TEST_FILE_REPORT_FORMAT === 'durations';
   for await (const event of source) {
     if (event.type !== 'test:complete') continue;
-    const { nesting, name, file } = event.data ?? {};
-    if (nesting === 0 && typeof file === 'string' && typeof name === 'string' && (file === name || file.endsWith(`/${name}`))) files.add(file);
+    const { nesting, name, file, details } = event.data ?? {};
+    if (nesting === 0 && typeof file === 'string' && typeof name === 'string' && (file === name || file.endsWith(`/${name}`))) files.set(file, details?.duration_ms);
   }
-  yield `${JSON.stringify([...files].sort())}\n`;
+  const paths = [...files.keys()].sort();
+  const result = durations ? Object.fromEntries(paths.map((file) => [
+    relative(process.cwd(), file).split('\\').join('/'), files.get(file) / 1000,
+  ])) : paths;
+  yield `${JSON.stringify(result)}\n`;
 }

@@ -210,6 +210,8 @@ describe('addSpaceToStore', () => {
     const props = Object.fromEntries((pset?.properties ?? []).map((p) => [p.name, p.value]));
     expect(props['GrossPlannedArea']).toBeCloseTo(12 / 0.09290304, 4);
     expect(props['NetPlannedArea']).toBeCloseTo(12 / 0.09290304, 4);
+  });
+
   // #6232/#6531: the restored Room classification must not contradict its pset.
   for (const schema of ['IFC2X3', 'IFC4', 'IFC4X3'] as const) {
     for (const PredefinedType of ['INTERNAL', 'EXTERNAL']) {

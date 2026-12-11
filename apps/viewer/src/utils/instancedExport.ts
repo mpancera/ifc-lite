@@ -40,15 +40,26 @@ import { placedViewGeometry } from '@/lib/model-placement/view-geometry';
 import { modelIndices } from '@/lib/model-placement/model-indices';
 import type { GeometryResult } from '@ifc-lite/geometry';
 import { hasRetainedShapeOnlyModel, type RetainedGeometrySummary } from '@/store/retainedGeometry';
+import { hasUnboundedStreamingModel } from '@/store/unboundedStreaming';
 import { meshIsResident } from '@/lib/geometry-backing/geometry-readback';
 import { sceneGeometryReleased } from '@/lib/geometry-backing/scene-released';
 import { getViewerState } from '@/store/viewerStoreHandle';
 import { GeometryUnavailableError } from '@/lib/geometry-backing/geometry-readback';
+import {
+  gpuParametricGeneration,
+  gpuParametricGlobalRevision,
+  gpuParametricModelGeneration,
+  gpuParametricRevision,
+  hasFailedGpuParametricEntities,
+  hasPendingGpuParametricBlobs,
+  hasRetainedGpuParametricBlobs,
+} from '@/store/gpuParametricQueue';
 import { geometryOwnerNeedsReadback } from '@/lib/geometry-backing/geometry-owner-residency';
 import { storeGeometryOwners } from '@/lib/geometry-backing/store-geometry-owners';
 import { releasedCopyFrom } from '@/lib/geometry-backing/store-mesh-readback';
 import type { ReleasedExportGeometry } from '@/lib/geometry-backing/export-readback';
 import type { MeshData } from '@ifc-lite/geometry';
+import { localIdInParseRange } from '@/store/globalId';
 
 /** This model's global-id bracket, for scoping `getAllInstancedMeshData()`'s
  *  unfiltered (all-models) output down to just this model's occurrences. */
@@ -75,6 +86,12 @@ export interface InstancedModelRange {
   rendererModelIndex?: number;
 }
 
+/** Whether `id` is one of `range`'s parse-time renderer ids. Local id 0 is never an entity. */
+function inParseRange(range: InstancedModelRange, id: number): boolean {
+  const local = localIdInParseRange(range, id);
+  return local !== null && local > 0;
+}
+
 /**
  * One export operation's read-back geometry (#10264, #10887), handed to its `run` by
  * {@link withReleasedExportGeometry} and passed explicitly to the collectors that operation calls.
@@ -86,12 +103,91 @@ export interface ReleasedExportContext {
   /** The models this operation was prepared for (#10887 r4647377537); absent: every model. The collector judges
    * release over exactly these, so a released model outside them cannot refuse or skew the operation. */
   readonly scope?: readonly string[];
+  /** On-demand CPU readback of live GPU-tessellated batches for this export scope (independent of CPU release state). */
+  readonly gpuMeshes?: readonly MeshData[];
+}
+
+type InstancedScene = {
+  getAllInstancedMeshData(): MeshData[];
+  getInstancedEntityIds?(): Iterable<number>;
+  getInstancedMeshDataPieces?(expressId: number): MeshData[] | undefined;
+  getInstancedEntityBounds?(expressId: number): { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } | null;
+  getInstancedTemplatesOf?(expressId: number, modelIndex?: number): readonly unknown[];
+  hasGpuTessellatedBatches?(): boolean;
+  getGpuTessellatedEntityIds?(): number[];
+  getGpuTessellatedEntityBounds?(expressId: number, modelIndex?: number): { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } | null;
+};
+
+/** One instanced entity as a world box, the shape a spatial index takes (`MeshWithBounds`). */
+export interface InstancedEntityBox { expressId: number; bounds: { min: [number, number, number]; max: [number, number, number] } }
+
+/**
+ * `modelRange`'s instanced entities as world boxes, for a consumer that needs only bounds (the placed spatial
+ * index). The scene keeps each entity's box from its occurrences' current matrices, so nothing is
+ * materialized: building every occurrence as a full mesh just to take its AABB allocated the whole
+ * model's instanced geometry again after every load, and on a federation of large instanced models the
+ * collections that followed kept the page busy for minutes.
+ *
+ * `fallbackIds` lists the entities the boxes cannot answer for alone: an id whose occurrences also
+ * belong to another model (overlapping-id collab models share a global-id range), whose owner the
+ * scene cannot show, or that has no cached box (a suppressed entity, which materialization then
+ * skips as before, or one whose template boxes are not finite). Pass them to {@link withInstancedMeshes} as `instancedIds` to materialize just those.
+ * `null` when the scene has no per-entity bounds (callers materialize as before).
+ */
+export function instancedEntityBoxes(modelRange: InstancedModelRange): { boxes: InstancedEntityBox[]; fallbackIds: Set<number> } | null {
+  const scene = getGlobalRenderer()?.getScene() as InstancedScene | undefined;
+  if (!scene?.getInstancedEntityIds || !scene.getInstancedEntityBounds || !scene.getInstancedTemplatesOf) return null;
+  const owner = modelRange.rendererModelIndex ?? (modelRange.modelId ? modelIndices(getViewerState().models).get(modelRange.modelId) : undefined);
+  const boxes: InstancedEntityBox[] = [];
+  const fallbackIds = new Set<number>();
+  for (const id of scene.getInstancedEntityIds()) {
+    if (!inParseRange(modelRange, id)) continue;
+    const all = scene.getInstancedTemplatesOf(id).length;
+    const own = owner === undefined ? all : scene.getInstancedTemplatesOf(id, owner).length;
+    if (own === 0 && all > 0) continue; // another model's entity in the shared range
+    const box = scene.getInstancedEntityBounds(id);
+    // No cached box (suppressed, or no occurrence with a finite template box): materialization decides, as before.
+    if (!box || all === 0 || own !== all) { fallbackIds.add(id); continue; }
+    boxes.push({ expressId: id, bounds: { min: [box.min.x, box.min.y, box.min.z], max: [box.max.x, box.max.y, box.max.z] } });
+  }
+  if (scene.hasGpuTessellatedBatches?.() && scene.getGpuTessellatedEntityIds && scene.getGpuTessellatedEntityBounds) {
+    for (const id of scene.getGpuTessellatedEntityIds()) {
+      if (!inParseRange(modelRange, id)) continue;
+      const box = scene.getGpuTessellatedEntityBounds(id, owner);
+      if (box) boxes.push({ expressId: id, bounds: { min: [box.min.x, box.min.y, box.min.z], max: [box.max.x, box.max.y, box.max.z] } });
+    }
+  }
+  return { boxes, fallbackIds };
+}
+
+/**
+ * The scene's instanced occurrences a caller may keep. With a model range, only the
+ * entities inside that range are materialized: `getAllInstancedMeshData()` builds every
+ * loaded model's occurrences, and the placement index calls this once per model, so a
+ * federation of N models built N copies of all of them (the 4- and 5-model local
+ * federations then spent minutes in back-to-back major GCs after the load). The id
+ * filter below is unchanged; this only skips building what it would drop.
+ */
+function liveInstancedMeshes(scene: InstancedScene, modelRange: InstancedModelRange | null, only?: ReadonlySet<number>): MeshData[] {
+  if (!modelRange || !scene.getInstancedEntityIds || !scene.getInstancedMeshDataPieces) {
+    const all = scene.getAllInstancedMeshData();
+    return only ? all.filter((m) => only.has(m.expressId)) : all;
+  }
+  const out: MeshData[] = [];
+  for (const id of only ?? scene.getInstancedEntityIds()) {
+    if (!inParseRange(modelRange, id)) continue;
+    const pieces = scene.getInstancedMeshDataPieces(id);
+    if (pieces) for (const piece of pieces) out.push(piece);
+  }
+  return out;
 }
 
 export function withInstancedMeshes(
   geometryResult: GeometryResult,
   modelRange: InstancedModelRange | null,
   context?: ReleasedExportContext,
+  /** Materialize only these instanced entities (the rest are taken as boxes, {@link instancedEntityBoxes}). */
+  instancedIds?: ReadonlySet<number>,
 ): GeometryResult {
   // Released CPU geometry (#10264): substitute what this operation read back; without its
   // context, fail rather than export empty arrays and no occurrences.
@@ -110,7 +206,7 @@ export function withInstancedMeshes(
   }
   geometryResult = placedViewGeometry(geometryResult, undefined, modelRange?.modelId);
   const scene = getGlobalRenderer()?.getScene();
-  const live = scene?.getAllInstancedMeshData() ?? [];
+  const live = scene ? liveInstancedMeshes(scene, modelRange, instancedIds) : [];
   // An occurrence without a modelIndex belongs to the sole model (canonical index 0); in a
   // federation it is ambiguous, and an owner-scoped export must not guess.
   const singleModel = getViewerState().models.size <= 1;
@@ -120,7 +216,11 @@ export function withInstancedMeshes(
     if (index === undefined) throw new GeometryUnavailableError('A resident instanced export has no model owner');
     return prepared.scopeModelIndices.has(index) && !prepared.instancedModelIndices.has(index);
   }) : live;
-  const all = prepared ? [...prepared.instanced, ...residentInstances] : residentInstances;
+  const readBack = prepared && instancedIds ? prepared.instanced.filter((m) => instancedIds.has(m.expressId)) : prepared?.instanced ?? [];
+  const gpuExtra = context?.gpuMeshes && (!instancedIds || instancedIds.size > 0)
+    ? (instancedIds ? context.gpuMeshes.filter((m) => instancedIds.has(m.expressId)) : context.gpuMeshes)
+    : [];
+  const all = prepared ? [...readBack, ...residentInstances, ...gpuExtra] : [...residentInstances, ...gpuExtra];
   const ownerIndex = modelRange?.rendererModelIndex ?? (modelRange?.modelId
     ? modelIndices(getViewerState().models).get(modelRange.modelId) : undefined);
   const ownedBy = (m: MeshData, owner: number) => {
@@ -130,8 +230,7 @@ export function withInstancedMeshes(
   };
   const instanced = modelRange
     ? all.filter(
-        (m) => m.expressId > modelRange.idOffset && m.expressId <= modelRange.idOffset + modelRange.maxExpressId
-          && (ownerIndex === undefined || ownedBy(m, ownerIndex)),
+        (m) => inParseRange(modelRange, m.expressId) && (ownerIndex === undefined || ownedBy(m, ownerIndex)),
       )
     : all;
   if (instanced.length === 0) return geometryResult;
@@ -175,12 +274,15 @@ export function instancedModelRangeOf(modelId: string, models: ReadonlyMap<strin
  * export instead of falling through to that unfiltered case. */
 export function resolveInstancedExportGate(
   modelId: string | undefined,
-  models: ReadonlyMap<string, { idOffset?: number; maxExpressId?: number; retainedGeometry?: RetainedGeometrySummary }>,
+  models: ReadonlyMap<string, { idOffset?: number; maxExpressId?: number; retainedGeometry?: RetainedGeometrySummary; isUnboundedStreaming?: boolean }>,
 ): { instancedModelRange: InstancedModelRange | null; canExport: boolean } {
   const model = modelId ? models.get(modelId) : undefined;
   const instancedModelRange = modelId ? instancedModelRangeOf(modelId, models) : null;
-  // An incomplete or shape-only retained model would export its partial meshes as the model (#7955).
-  const canExport = (models.size <= 1 || instancedModelRange !== null) && !hasRetainedShapeOnlyModel(model && modelId ? new Map([[modelId, model]]) : models);
+  const scoped = model && modelId ? new Map([[modelId, model]]) : models;
+  // An incomplete/shape-only retained model or read-only unbounded streaming session cannot export meshes (#7955, #13165).
+  const canExport = (models.size <= 1 || instancedModelRange !== null)
+    && !hasRetainedShapeOnlyModel(scoped)
+    && !hasUnboundedStreamingModel(models);
   return { instancedModelRange, canExport };
 }
 
@@ -214,17 +316,78 @@ export function geometryReleased(geometryResult?: GeometryResult, modelIds?: Ite
  */
 export async function withReleasedExportGeometry<T>(run: (context: ReleasedExportContext) => T | Promise<T>, modelIds?: Iterable<string>,
   /** The resident geometry the export supplies, so an owner the store does not know is judged as the collector judges it. */
-  residentGeometry?: GeometryResult): Promise<T> {
+  residentGeometry?: GeometryResult,
+  options?: { includeGpuTessellated?: boolean; isCurrent?: () => boolean }): Promise<T> {
   const scope = modelIds === undefined ? undefined : [...modelIds];
   const previous = exportTail;
   let finish!: () => void;
   exportTail = new Promise<void>((resolve) => { finish = resolve; });
   await previous;
   try {
-    if (!geometryReleased(residentGeometry, scope)) return await run({ prepared: null, scope });
-    const { prepareReleasedExport } = await import('@/lib/geometry-backing/export-readback');
+    if (options?.isCurrent && !options.isCurrent()) return undefined as T;
     const renderer = getGlobalRenderer();
-    return await run({ prepared: await prepareReleasedExport(getViewerState(), renderer?.getScene(), scope), scope });
+    const scene = renderer?.getScene();
+    const includeGpu = options?.includeGpuTessellated !== false;
+    let gpuMeshes: MeshData[] | undefined;
+    const assertGpuReady = () => {
+      if (scope ? scope.some((id) => hasPendingGpuParametricBlobs(id)) : hasPendingGpuParametricBlobs()) {
+        throw new GeometryUnavailableError('GPU-tessellated geometry is still draining and unavailable for export');
+      }
+      if (scope ? scope.some((id) => hasFailedGpuParametricEntities(id)) : hasFailedGpuParametricEntities()) {
+        throw new GeometryUnavailableError('GPU-tessellated geometry is incomplete for export (one or more elements failed GPU tessellation)');
+      }
+    };
+    const snapshotGpuState = () => {
+      const indices = modelIndices(getViewerState().models);
+      const scopeIndices = scope
+        ? new Set(scope.map((id) => indices.get(id)).filter((idx): idx is number => idx !== undefined))
+        : undefined;
+      const allBatches = [...(scene?.getGpuTessellatedBatches?.() ?? [])];
+      const batches = scopeIndices
+        ? allBatches.filter((b) => { const idx = b.modelIndices?.[0]; return idx !== undefined && scopeIndices.has(idx); })
+        : allBatches;
+      const rev = scope
+        ? scope.map((id) => `${gpuParametricModelGeneration(id)}:${gpuParametricRevision(id)}`).join(',')
+        : String(gpuParametricGlobalRevision());
+      return { scopeIndices, allBatches, batches, gen: gpuParametricGeneration(), rev };
+    };
+    const assertGpuSnapshotCurrent = (snap: ReturnType<typeof snapshotGpuState>) => {
+      assertGpuReady();
+      const after = snapshotGpuState();
+      const changed = after.gen !== snap.gen || after.rev !== snap.rev
+        || after.batches.length !== snap.batches.length
+        || after.batches.some((b, i) => b !== snap.batches[i]);
+      if (changed) throw new GeometryUnavailableError('GPU-tessellated geometry changed during export readback');
+    };
+    let gpuSnap: ReturnType<typeof snapshotGpuState> | null = null;
+    if (includeGpu) {
+      assertGpuReady();
+      const snap = snapshotGpuState();
+      gpuSnap = snap;
+      const scopeHasRetainedGpu = scope ? scope.some((id) => hasRetainedGpuParametricBlobs(id)) : hasRetainedGpuParametricBlobs();
+      const scopeHasSceneBatches = snap.scopeIndices ? snap.batches.length > 0 : Boolean(scene?.hasGpuTessellatedBatches?.() && snap.allBatches.length > 0);
+      if (scopeHasSceneBatches || scopeHasRetainedGpu) {
+        const device = renderer?.getGPUDevice();
+        if (!device || !scopeHasSceneBatches || !scene?.getGpuTessellatedBatches) {
+          throw new GeometryUnavailableError('GPU-tessellated geometry is unavailable for readback (WebGPU device lost or recovering)');
+        }
+        if (!snap.scopeIndices || snap.scopeIndices.size > 0) {
+          const { readbackGpuBatchesAsMeshData } = await import('@ifc-lite/renderer/gpu-tessellation');
+          if (options?.isCurrent && !options.isCurrent()) return undefined as T;
+          gpuMeshes = await readbackGpuBatchesAsMeshData(device, snap.allBatches, snap.scopeIndices ? { modelIndices: snap.scopeIndices } : {});
+          if (options?.isCurrent && !options.isCurrent()) return undefined as T;
+          assertGpuSnapshotCurrent(snap);
+        }
+      }
+    }
+    if (options?.isCurrent && !options.isCurrent()) return undefined as T;
+    if (!geometryReleased(residentGeometry, scope)) return await run({ prepared: null, scope, gpuMeshes });
+    const { prepareReleasedExport } = await import('@/lib/geometry-backing/export-readback');
+    if (options?.isCurrent && !options.isCurrent()) return undefined as T;
+    const prepared = await prepareReleasedExport(getViewerState(), scene, scope);
+    if (options?.isCurrent && !options.isCurrent()) return undefined as T;
+    if (gpuSnap) assertGpuSnapshotCurrent(gpuSnap);
+    return await run({ prepared, scope, gpuMeshes });
   } finally {
     finish();
   }

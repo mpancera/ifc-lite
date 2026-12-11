@@ -9,29 +9,16 @@
 import { BVH, type MeshWithBounds } from './bvh.js';
 import type { AABB } from './aabb.js';
 import type { MeshData } from '@ifc-lite/geometry';
+import { compactMeshBounds } from '@ifc-lite/geometry/compact';
+import { yieldToEventLoop, yieldToTimer } from '@ifc-lite/data/yield';
 
-function yieldToEventLoop(): Promise<void> {
-  // A timer task gives input, timers and the browser's paint step a chance to
-  // run. scheduler.yield() keeps its continuation at high priority and, in a
-  // real Holter probe, no animation frame ran until the BVH was complete.
-  // Hidden tabs heavily throttle timers, so use the existing task scheduler
-  // there; it need not permit paint while the tab is invisible.
-  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-    const maybeScheduler = (globalThis as typeof globalThis & {
-      scheduler?: { yield?: () => Promise<void> };
-    }).scheduler;
-    if (typeof maybeScheduler?.yield === 'function') return maybeScheduler.yield();
-    return new Promise<void>(resolve => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = () => {
-        channel.port1.close();
-        channel.port2.close();
-        resolve();
-      };
-      channel.port2.postMessage(null);
-    });
-  }
-  return new Promise<void>(resolve => setTimeout(resolve, 0));
+// A timer task gives input, timers and the browser's paint step a chance to
+// run; with scheduler.yield no animation frame ran until the BVH was complete
+// (real Holter probe). Hidden tabs throttle timers and need no paint, so use
+// scheduler.yield there.
+function yieldBetweenSlices(): Promise<void> {
+  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  return hidden ? yieldToEventLoop() : yieldToTimer();
 }
 
 /**
@@ -56,11 +43,14 @@ export function buildSpatialIndex(meshes: MeshData[]): BVH {
  *
  * @param meshes  All mesh data
  * @param budgetMs  Max ms per chunk (finite and non-negative; default 4 — quarter of a 60fps frame)
+ * @param boxes  Entries already reduced to a world box, added to the index as they are
  * @returns Promise that resolves to the BVH
  */
 export async function buildSpatialIndexAsync(
   meshes: MeshData[],
   budgetMs: number = 4,
+  /** Entries whose world box is already known (no geometry to read), indexed beside `meshes`. */
+  boxes: readonly MeshWithBounds[] = [],
 ): Promise<BVH> {
   if (!Number.isFinite(budgetMs) || budgetMs < 0) {
     throw new RangeError('budgetMs must be a finite, non-negative number');
@@ -78,21 +68,28 @@ export async function buildSpatialIndexAsync(
       };
       i++;
       if (i % 500 === 0 && performance.now() - chunkStart >= budgetMs) {
-        await yieldToEventLoop();
+        await yieldBetweenSlices();
         break;
       }
     }
   }
 
+  for (const box of boxes) meshesWithBounds.push(box);
+
   // Phase 2 also yields: its index partition and tree construction scale with
   // the number of meshes, even after the bounds pass is complete.
-  return BVH.buildAsync(meshesWithBounds, budgetMs, yieldToEventLoop);
+  return BVH.buildAsync(meshesWithBounds, budgetMs, yieldBetweenSlices);
 }
 
 /**
- * Compute AABB bounds for a mesh from its positions
+ * Compute AABB bounds for a mesh from its positions. A compact mesh
+ * (`MeshData.compact`) reads its row's box instead (moved with its origin): the
+ * f64 `origin + position` box of its source vertices, the one a scan gives, where reading `positions`
+ * would decode it and keep the decode alive for the life of the mesh.
  */
 function computeMeshBounds(mesh: MeshData): AABB {
+  const b = compactMeshBounds(mesh);
+  if (b) return { min: [b[0], b[1], b[2]], max: [b[3], b[4], b[5]] };
   const positions = mesh.positions;
 
   // Positions are in the element's local frame (world = origin + position). The

@@ -139,7 +139,7 @@ export function ZoneLabel({ text }: { text: string }) {
       // better than collapsing the pill to nothing.
       if (width > 0) setMeasured(width);
     } catch {
-      // Firefox throws on getBBox for an unrendered element rather than
+      // swallow-ok: Firefox throws on getBBox for an unrendered element rather than
       // returning zeroes. The estimate covers it.
     }
   }, [text]);
@@ -181,7 +181,7 @@ export function ZoneOverlay() {
   const projected = useMemo(() => {
     if (!projectToScreen || !anyVisible) return [];
     return projectZones(projectToScreen as Project, zoneSets);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- frameTick is the
+    // frameTick is the
     // camera-motion signal: it isn't read inside, but a new tick means the
     // same world corners project to new screen positions.
   }, [zoneSets, projectToScreen, anyVisible, frameTick]);
