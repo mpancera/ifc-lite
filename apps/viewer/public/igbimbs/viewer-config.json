@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "locale": "de",
+  "features": {
+    "default": "none",
+    "enable": [
+      "files.local",
+      "tools.measure",
+      "tools.section",
+      "check.validation",
+      "check.bcf",
+      "data.zones",
+      "data.lists"
+    ]
+  }
+}

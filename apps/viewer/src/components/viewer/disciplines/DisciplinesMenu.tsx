@@ -28,7 +28,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { DISCIPLINE_TABS, type DisciplineItem } from './definitions';
+import { DISCIPLINE_TABS as ALL_DISCIPLINE_TABS, type DisciplineItem } from './definitions';
+import { SHOW_FORK_CHROME } from '@/lib/brand';
+
+const DISCIPLINE_TABS = SHOW_FORK_CHROME ? ALL_DISCIPLINE_TABS : [];
 import { DisciplineItemButton, type DisciplineItemState } from './DisciplineItemButton';
 
 function MenuRow({ item, state }: { item: DisciplineItem; state: DisciplineItemState }) {
@@ -69,6 +72,7 @@ function MenuRow({ item, state }: { item: DisciplineItem; state: DisciplineItemS
 }
 
 export function DisciplinesMenu() {
+  if (DISCIPLINE_TABS.length === 0) return null;
   return (
     <DropdownMenu>
       <Tooltip>

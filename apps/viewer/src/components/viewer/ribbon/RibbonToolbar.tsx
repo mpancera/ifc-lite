@@ -39,7 +39,11 @@ import { ElementsTab } from './tabs/ElementsTab';
 import { AnalyzeTab } from './tabs/AnalyzeTab';
 import { AuthorTab } from './tabs/AuthorTab';
 // Fork: the discipline registers after the base tabs (`disciplines/definitions.ts`).
-import { DISCIPLINE_TABS, disciplineTab } from '../disciplines/definitions';
+import { DISCIPLINE_TABS as ALL_DISCIPLINE_TABS, disciplineTab } from '../disciplines/definitions';
+import { SHOW_FORK_CHROME } from '@/lib/brand';
+
+// A branded build (VITE_BRAND) leaves the fork's discipline registers out.
+const DISCIPLINE_TABS = SHOW_FORK_CHROME ? ALL_DISCIPLINE_TABS : [];
 import { DisciplineRibbonTab } from '../disciplines/DisciplineRibbonTab';
 import { RibbonSwitchNotice } from './RibbonSwitchNotice';
 import { useRibbonContextualTab } from './useRibbonContextualTab';

@@ -12,6 +12,8 @@ interface ImportMetaEnv {
    * refuses to start without it.
    */
   readonly VITE_VIEWER_CONFIG_URL?: string;
+  /** Deployment brand, see src/lib/brand.ts. */
+  readonly VITE_BRAND?: string;
   /** Local OCI registry demo, using the development server's same-origin proxy. */
   readonly VITE_REGISTRY_ENABLED?: string;
   readonly VITE_REGISTRY_ADDRESS?: string;

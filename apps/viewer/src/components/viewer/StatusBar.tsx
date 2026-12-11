@@ -9,6 +9,8 @@ import { sameModelsExceptGeometry } from '@/lib/streaming-refresh';
 import { Boxes, CheckCircle2, AlertCircle, Layers, Eye, Lock, ListChecks } from 'lucide-react';
 import { VIEWER_ROLE_ID, findDisciplineSystem } from '@/lib/roles/disciplineRoles';
 import { FeatureOverviewDialog } from './FeatureOverviewDialog';
+import { BRAND, SHOW_FORK_CHROME } from '@/lib/brand';
+import { BrandCredits } from './BrandCredits';
 import { Spinner } from '@/components/ui/spinner';
 import { Separator } from '@/components/ui/separator';
 import { formatNumber } from '@/lib/utils';
@@ -248,7 +250,7 @@ export function StatusBar() {
         {/* Fork: which discipline role is active, and therefore whether the
             reference model is writable. Shown here because it changes what an
             edit will DO. */}
-        <DisciplineRoleChips />
+        {SHOW_FORK_CHROME && <DisciplineRoleChips />}
 
         {/* Storey pill — moved from `ViewportOverlays` (#5504). Passive, so a
             model with no storey selection carries no extra chrome. */}
@@ -349,11 +351,13 @@ export function StatusBar() {
         <Separator orientation="vertical" className="h-3.5" />
 
         {/* Fork: feature overview, beside the version: both answer "what state is this". */}
-        <FeatureOverviewButton />
+        {SHOW_FORK_CHROME && <><FeatureOverviewButton />
 
-        <Separator orientation="vertical" className="h-3.5" />
+        <Separator orientation="vertical" className="h-3.5" /></>}
 
         <span>{t('shellChrome.statusBar.appVersion', { version: __APP_VERSION__ })}</span>
+
+        {BRAND && <><Separator orientation="vertical" className="h-3.5" /><BrandCredits /></>}
 
         {isFeatureEnabled('help.product-links') && <><Separator orientation="vertical" className="h-3.5" />
 
