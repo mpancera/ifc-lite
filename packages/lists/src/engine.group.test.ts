@@ -39,13 +39,11 @@ function rooms(
   columns: ListDefinition['columns'],
   conditions: PropertyCondition[] = [],
 ): ListDefinition {
-  // Conditions are Rules `listCondition` rules now, AND-ed in one group.
-  const groups: ListDefinition['groups'] = conditions.length > 0
-    ? [{ combinator: 'AND', rules: conditions.map((c) => ({ kind: 'listCondition' as const, ...c })) }]
-    : [];
+  // Provider-only execution reads flat conditions as `legacyConditions`;
+  // Rules `groups` must be evaluated by the Rules engine first (#5894).
   return {
     id: 't', name: 'T', createdAt: 0, updatedAt: 0,
-    entityTypes: [IfcTypeEnum.IfcSpace], groups, columns,
+    entityTypes: [IfcTypeEnum.IfcSpace], groups: [], legacyConditions: conditions, columns,
   };
 }
 

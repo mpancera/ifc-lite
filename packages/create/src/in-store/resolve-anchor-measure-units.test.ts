@@ -68,7 +68,15 @@ async function anchorFor(units: string) {
     new TextEncoder().encode(model(units)).buffer as ArrayBuffer,
     { disableWorkerScan: true },
   );
-  return resolveSpatialAnchor(store, 30);
+  const anchor = resolveSpatialAnchor(store, 30);
+  // Upstream resolves area/volume lazily (`getMeasureUnitScales`); builders
+  // read `areaUnitScale ?? getMeasureUnitScales().areaUnitScale`, so do we.
+  const scales = anchor.getMeasureUnitScales?.();
+  return {
+    ...anchor,
+    areaUnitScale: anchor.areaUnitScale ?? scales?.areaUnitScale,
+    volumeUnitScale: anchor.volumeUnitScale ?? scales?.volumeUnitScale,
+  };
 }
 
 describe('resolveSpatialAnchor: declared area and volume units', () => {
