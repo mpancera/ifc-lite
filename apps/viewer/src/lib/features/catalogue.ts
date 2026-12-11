@@ -30,6 +30,7 @@
  *
  * Pure data: `vite.config.ts` loads this module to emit `features.json`.
  */
+import { FACHMODUL_FEATURE_GROUP, FACHMODUL_FEATURES } from '../../fachmodule/katalog';
 import { FEATURE_CATALOGUE_DE, FEATURE_GROUPS_DE, type FeatureText } from './catalogue.de';
 
 export interface FeatureGroupDefinition {
@@ -61,6 +62,8 @@ export const FEATURE_GROUPS = [
   { id: 'export', label: 'Export' },
   { id: 'privacy', label: 'Telemetry and privacy' },
   { id: 'help', label: 'Help' },
+  // fork: fachmodule — one switch per discipline module.
+  FACHMODUL_FEATURE_GROUP,
 ] as const satisfies readonly FeatureGroupDefinition[];
 
 export const FEATURE_CATALOGUE = [
@@ -168,6 +171,8 @@ export const FEATURE_CATALOGUE = [
     description: 'The interactive tours, their invitations and the learning hub.' },
   { id: 'help.product-links', group: 'help', audience: 'deployment', label: 'Product links',
     description: 'Links that lead out of the viewer to the ifc-lite website and its page for AI assistants, and the request to star the project on GitHub.' },
+  // fork: fachmodule
+  ...FACHMODUL_FEATURES,
 ] as const satisfies readonly FeatureDefinition[];
 
 export type FeatureId = (typeof FEATURE_CATALOGUE)[number]['id'];

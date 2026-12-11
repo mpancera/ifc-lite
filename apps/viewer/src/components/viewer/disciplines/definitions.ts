@@ -3,30 +3,28 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 /**
- * Discipline tabs — where this fork's own tools live.
+ * Discipline tabs — where this fork's own tools live: the shared parts.
  *
  * The base application is the modeller; what this fork adds is sorted by the
  * trade that reaches for it, the way a CAD package keeps its core menus and
  * ships an architecture or an electrical toolset on top. The base tabs (File,
  * Home, View, Elements, Analyze, Author) are therefore left exactly as
- * upstream ships them, and every addition sits in one of the tabs below.
+ * upstream ships them, and every addition sits in a tab after them.
  *
  * DATA is not a trade: it holds what every discipline needs — rules for
- * property values, the cleaners, the catalogues, the project binding. The
- * four trade tabs each start with a ROLE group, because picking a role is the
- * first thing a trade planner does (every device placed afterwards joins that
- * role's installation), and then carry the tools that trade actually uses.
+ * property values, the cleaners, the catalogues, the project binding — and is
+ * defined here. Every trade tab is a discipline module (Fachmodul) with its
+ * own folder, `src/fachmodule/<id>/modul.ts`, switched on or off per
+ * deployment (`modul.<id>` in `viewer-config.json`); `src/fachmodule/index.ts`
+ * assembles the tabs. This file holds the item types and the items more than
+ * one module shows.
  *
- * ONE definition, TWO renderers. The ribbon paints these as groups of large
+ * ONE definition, TWO renderers. The ribbon paints a tab as groups of large
  * buttons (`DisciplineRibbonTab`); the classic strip paints the same list as
  * one dropdown with a submenu per tab (`DisciplinesMenu`). Both go through
  * `DisciplineItemButton`, which is the only place that knows how an item is
  * opened — so the two toolbar styles cannot drift apart, and moving a tool
- * from one tab to another is a change to this file alone.
- *
- * Store reads in this file are written as `(s) => s.xxx` on purpose: the
- * toolbar-parity guard walks the AST for exactly that shape, which is how it
- * sees that both toolbars reach the same capabilities.
+ * from one tab to another is a data change.
  */
 
 import type { ComponentType, ElementType, ReactNode } from 'react';
@@ -35,8 +33,6 @@ import {
   BookMarked,
   Box,
   Boxes,
-  Brush,
-  Cable,
   Cctv,
   ClipboardList,
   DoorClosed,
@@ -53,24 +49,20 @@ import {
   ListChecks,
   PackageCheck,
   Palette,
-  PenLine,
   Radar,
-  Radio,
-  Ruler,
-  Shapes,
   ShieldAlert,
   ShieldCheck,
   Spline,
   Thermometer,
   Wand2,
-  Waypoints,
   Wind,
   Workflow,
 } from 'lucide-react';
 import { AddElement, DemoFlows, IsometricView, TopView } from '@/icons';
 import type { RibbonTabId, ViewerState } from '@/store';
+import type { FachmodulId } from '@/fachmodule/katalog';
 import type { WorkspacePanelId } from '@/lib/panels/registry';
-import { DISCIPLINE_ROLES, EDITOR_ROLE_ID, type DisciplineSystem } from '@/lib/roles/disciplineRoles';
+import { DISCIPLINE_ROLES, type DisciplineSystem } from '@/lib/roles/disciplineRoles';
 import { openDemoFlows } from '@/components/screenflow/DemoFlowsLauncher';
 import type { ToolPanel } from '../toolbar/useWorkspacePanelControls';
 import { ClassCatalogPanel } from '../ClassCatalogPanel';
@@ -82,11 +74,10 @@ import { ProjectFolderPanel } from '../ProjectFolderPanel';
 import { ReferenceOverridesPanel } from '../ReferenceOverridesPanel';
 import { RelationKindsPanel } from '../RelationKindsPanel';
 import { SmartPropertyPanel } from '../SmartPropertyPanel';
-import { SymbolCatalogPanel } from '../SymbolCatalogPanel';
 import { ProductLibraryPanel } from '../catalog/ProductLibraryPanel';
 
 /** The ribbon tab ids this module owns. */
-export type DisciplineTabId = Extract<RibbonTabId, 'data' | 'architecture' | 'fire' | 'security' | 'automation'>;
+export type DisciplineTabId = Extract<RibbonTabId, 'data' | FachmodulId>;
 
 interface ItemBase {
   /** Stable, unique across every tab; keys the rendered controls. */
@@ -139,7 +130,7 @@ export interface DisciplineTab {
    id stays the same so the guard against duplicates below still catches a
    real double, and the label cannot drift between tabs. */
 
-const ADD_ELEMENT: DisciplineItem = {
+export const ADD_ELEMENT: DisciplineItem = {
   id: 'addElement',
   kind: 'tool',
   tool: 'addElement',
@@ -148,7 +139,7 @@ const ADD_ELEMENT: DisciplineItem = {
   icon: AddElement,
 };
 
-const PRODUCT_LIBRARY: DisciplineItem = {
+export const PRODUCT_LIBRARY: DisciplineItem = {
   id: 'productLibrary',
   kind: 'dialog',
   Dialog: ProductLibraryPanel,
@@ -157,7 +148,7 @@ const PRODUCT_LIBRARY: DisciplineItem = {
   icon: Library,
 };
 
-const COMPARTMENTS: DisciplineItem = {
+export const COMPARTMENTS: DisciplineItem = {
   id: 'compartments',
   kind: 'panel',
   panel: 'zones',
@@ -210,356 +201,217 @@ function roleItem(system: DisciplineSystem): DisciplineItem {
   };
 }
 
-function roleGroup(roleId: string): DisciplineGroup {
+export function roleGroup(roleId: string): DisciplineGroup {
   const role = DISCIPLINE_ROLES.find((r) => r.id === roleId);
   return { label: 'Role', items: (role?.systems ?? []).map(roleItem) };
 }
 
-export const DISCIPLINE_TABS: readonly DisciplineTab[] = [
-  {
-    id: 'data',
-    label: 'Data',
-    intro: 'Was jede Disziplin braucht: Regeln für Werte, die Aufräumwerkzeuge, die Kataloge und das Projekt.',
-    groups: [
-      {
-        label: 'Properties',
-        items: [
-          {
-            id: 'smartProperty',
-            kind: 'dialog',
-            Dialog: SmartPropertyPanel,
-            label: 'Smart Property',
-            tooltip: 'Regeln, die einen Eigenschaftswert aus dem Modell rund um ein Element zusammensetzen',
-            icon: Wand2,
-            needsModel: true,
-          },
-          {
-            id: 'referenceChanges',
-            kind: 'dialog',
-            Dialog: ReferenceOverridesPanel,
-            label: 'Reference changes',
-            tooltip: 'Was am Referenzmodell angefasst wurde: Element, Feld, vorher und nachher',
-            icon: FileDiff,
-            needsModel: true,
-          },
-        ],
-      },
-      {
-        label: 'Housekeeping',
-        items: [
-          {
-            id: 'housekeeping',
-            kind: 'panel',
-            panel: 'housekeeping',
-            label: 'Housekeeping',
-            ribbonLabel: 'House\u00ADkeeping',
-            tooltip: 'Überblick über den Modellzustand — was fehlt, was doppelt ist, was aufgeräumt werden sollte',
-            icon: ListChecks,
-            needsModel: true,
-          },
-          {
-            id: 'proxyTriage',
-            kind: 'panel',
-            panel: 'proxyTriage',
-            label: 'Clean Proxy',
-            tooltip: 'Elemente ohne Fachklasse (IfcBuildingElementProxy) gruppenweise der richtigen Klasse zuweisen',
-            icon: Boxes,
-            needsModel: true,
-          },
-          {
-            id: 'classTriage',
-            kind: 'panel',
-            panel: 'classTriage',
-            label: 'Clean Classes',
-            tooltip: 'Elemente auf einer Zwischen- oder abstrakten Klasse gruppenweise der richtigen Fachklasse zuweisen',
-            icon: Blocks,
-            needsModel: true,
-          },
-        ],
-      },
-      {
-        label: 'Catalogs',
-        items: [
-          PRODUCT_LIBRARY,
-          {
-            id: 'classCatalog',
-            kind: 'dialog',
-            Dialog: ClassCatalogPanel,
-            label: 'Objektkatalog',
-            ribbonLabel: 'Objekt\u00ADkatalog',
-            tooltip: 'Die Liste der Fachklassen abgleichen, aus der ein Element seine Klasse bekommt',
-            icon: BookMarked,
-          },
-          {
-            id: 'relationKinds',
-            kind: 'dialog',
-            Dialog: RelationKindsPanel,
-            label: 'Beziehungsarten',
-            ribbonLabel: 'Beziehungs\u00ADarten',
-            tooltip: 'Welche Beziehungsarten der Graph kennt, und mit welcher Linienart jede gezeichnet wird',
-            icon: Spline,
-          },
-          {
-            id: 'graph',
-            kind: 'panel',
-            panel: 'graph',
-            label: 'Graph',
-            tooltip: 'Schema: Elemente nach ihrer Zugehörigkeit statt nach ihrer Lage — hebt im Modell hervor, was gezeichnet ist',
-            icon: Workflow,
-            needsModel: true,
-          },
-        ],
-      },
-      {
-        label: 'Deliverables',
-        items: [
-          {
-            id: 'exportProducts',
-            kind: 'panel',
-            panel: 'planProducts',
-            label: 'Exportprodukte',
-            ribbonLabel: 'Export\u00ADprodukte',
-            tooltip: 'Was aus diesem Projekt herausgegeben wird — Pläne, Listen, Graph, Struktur — und der Stapellauf, der es erzeugt',
-            icon: PackageCheck,
-          },
-          {
-            id: 'planProducts',
-            kind: 'dialog',
-            Dialog: PlanProductsPanel,
-            label: 'Planprodukte',
-            ribbonLabel: 'Plan\u00ADprodukte',
-            tooltip: 'Welche Zeichnungen aus diesem Modell entstehen — und was jede zeigt',
-            icon: ClipboardList,
-          },
-        ],
-      },
-      {
-        label: 'Workspace',
-        items: [
-          {
-            id: 'disciplineRole',
-            kind: 'dialog',
-            Dialog: DisciplineRolePanel,
-            label: 'Disziplin',
-            tooltip: 'Welcher Anlage neue Bauteile beitreten, und ob das Referenzmodell geändert werden darf',
-            icon: HardHat,
-          },
-          {
-            id: 'projectFolder',
-            kind: 'dialog',
-            Dialog: ProjectFolderPanel,
-            label: 'Projekt',
-            tooltip: 'Diese Sitzung an einen Projektordner binden — entscheidet, was ein Modellwechsel behält',
-            icon: FolderOpen,
-          },
-          {
-            id: 'dataPrivacy',
-            kind: 'dialog',
-            Dialog: DataPrivacyPanel,
-            label: 'Data privacy',
-            tooltip: 'Ob die Anwendung fremde Dienste ansprechen darf — ein Schalter vor allen ausgehenden Anfragen',
-            icon: ShieldCheck,
-          },
-          {
-            id: 'colorPalette',
-            kind: 'dialog',
-            Dialog: ColorPalettePanel,
-            label: 'Colour palette',
-            tooltip: 'Eine Farbpalette laden, oder zur eingebauten zurück',
-            icon: Palette,
-          },
-          {
-            id: 'demoFlows',
-            kind: 'action',
-            label: 'Flows',
-            tooltip: 'User Journey — die Demo-Flows vorführen oder aufnehmen',
-            icon: DemoFlows,
-            run: () => openDemoFlows(),
-          },
-        ],
-      },
-    ],
-  },
+export const DATA_TAB: DisciplineTab = {
+  id: 'data',
+  label: 'Data',
+  intro: 'Was jede Disziplin braucht: Regeln für Werte, die Aufräumwerkzeuge, die Kataloge und das Projekt.',
+  groups: [
+    {
+      label: 'Properties',
+      items: [
+        {
+          id: 'smartProperty',
+          kind: 'dialog',
+          Dialog: SmartPropertyPanel,
+          label: 'Smart Property',
+          tooltip: 'Regeln, die einen Eigenschaftswert aus dem Modell rund um ein Element zusammensetzen',
+          icon: Wand2,
+          needsModel: true,
+        },
+        {
+          id: 'referenceChanges',
+          kind: 'dialog',
+          Dialog: ReferenceOverridesPanel,
+          label: 'Reference changes',
+          tooltip: 'Was am Referenzmodell angefasst wurde: Element, Feld, vorher und nachher',
+          icon: FileDiff,
+          needsModel: true,
+        },
+      ],
+    },
+    {
+      label: 'Housekeeping',
+      items: [
+        {
+          id: 'housekeeping',
+          kind: 'panel',
+          panel: 'housekeeping',
+          label: 'Housekeeping',
+          ribbonLabel: 'House\u00ADkeeping',
+          tooltip: 'Überblick über den Modellzustand — was fehlt, was doppelt ist, was aufgeräumt werden sollte',
+          icon: ListChecks,
+          needsModel: true,
+        },
+        {
+          id: 'proxyTriage',
+          kind: 'panel',
+          panel: 'proxyTriage',
+          label: 'Clean Proxy',
+          tooltip: 'Elemente ohne Fachklasse (IfcBuildingElementProxy) gruppenweise der richtigen Klasse zuweisen',
+          icon: Boxes,
+          needsModel: true,
+        },
+        {
+          id: 'classTriage',
+          kind: 'panel',
+          panel: 'classTriage',
+          label: 'Clean Classes',
+          tooltip: 'Elemente auf einer Zwischen- oder abstrakten Klasse gruppenweise der richtigen Fachklasse zuweisen',
+          icon: Blocks,
+          needsModel: true,
+        },
+      ],
+    },
+    {
+      label: 'Catalogs',
+      items: [
+        PRODUCT_LIBRARY,
+        {
+          id: 'classCatalog',
+          kind: 'dialog',
+          Dialog: ClassCatalogPanel,
+          label: 'Objektkatalog',
+          ribbonLabel: 'Objekt\u00ADkatalog',
+          tooltip: 'Die Liste der Fachklassen abgleichen, aus der ein Element seine Klasse bekommt',
+          icon: BookMarked,
+        },
+        {
+          id: 'relationKinds',
+          kind: 'dialog',
+          Dialog: RelationKindsPanel,
+          label: 'Beziehungsarten',
+          ribbonLabel: 'Beziehungs\u00ADarten',
+          tooltip: 'Welche Beziehungsarten der Graph kennt, und mit welcher Linienart jede gezeichnet wird',
+          icon: Spline,
+        },
+        {
+          id: 'graph',
+          kind: 'panel',
+          panel: 'graph',
+          label: 'Graph',
+          tooltip: 'Schema: Elemente nach ihrer Zugehörigkeit statt nach ihrer Lage — hebt im Modell hervor, was gezeichnet ist',
+          icon: Workflow,
+          needsModel: true,
+        },
+      ],
+    },
+    {
+      label: 'Deliverables',
+      items: [
+        {
+          id: 'exportProducts',
+          kind: 'panel',
+          panel: 'planProducts',
+          label: 'Exportprodukte',
+          ribbonLabel: 'Export\u00ADprodukte',
+          tooltip: 'Was aus diesem Projekt herausgegeben wird — Pläne, Listen, Graph, Struktur — und der Stapellauf, der es erzeugt',
+          icon: PackageCheck,
+        },
+        {
+          id: 'planProducts',
+          kind: 'dialog',
+          Dialog: PlanProductsPanel,
+          label: 'Planprodukte',
+          ribbonLabel: 'Plan\u00ADprodukte',
+          tooltip: 'Welche Zeichnungen aus diesem Modell entstehen — und was jede zeigt',
+          icon: ClipboardList,
+        },
+      ],
+    },
+    {
+      label: 'Workspace',
+      items: [
+        {
+          id: 'disciplineRole',
+          kind: 'dialog',
+          Dialog: DisciplineRolePanel,
+          label: 'Disziplin',
+          tooltip: 'Welcher Anlage neue Bauteile beitreten, und ob das Referenzmodell geändert werden darf',
+          icon: HardHat,
+        },
+        {
+          id: 'projectFolder',
+          kind: 'dialog',
+          Dialog: ProjectFolderPanel,
+          label: 'Projekt',
+          tooltip: 'Diese Sitzung an einen Projektordner binden — entscheidet, was ein Modellwechsel behält',
+          icon: FolderOpen,
+        },
+        {
+          id: 'dataPrivacy',
+          kind: 'dialog',
+          Dialog: DataPrivacyPanel,
+          label: 'Data privacy',
+          tooltip: 'Ob die Anwendung fremde Dienste ansprechen darf — ein Schalter vor allen ausgehenden Anfragen',
+          icon: ShieldCheck,
+        },
+        {
+          id: 'colorPalette',
+          kind: 'dialog',
+          Dialog: ColorPalettePanel,
+          label: 'Colour palette',
+          tooltip: 'Eine Farbpalette laden, oder zur eingebauten zurück',
+          icon: Palette,
+        },
+        {
+          id: 'demoFlows',
+          kind: 'action',
+          label: 'Flows',
+          tooltip: 'User Journey — die Demo-Flows vorführen oder aufnehmen',
+          icon: DemoFlows,
+          run: () => openDemoFlows(),
+        },
+      ],
+    },
+  ],
+};
 
-  {
-    id: 'architecture',
-    label: 'Architecture',
-    intro: 'Das Gebäude selbst: der Grundriss als Arbeitsfläche, Räume und Zonen, Geschosse und Höhen.',
-    groups: [
-      {
-        label: 'Role',
-        items: [
-          {
-            id: `role:${EDITOR_ROLE_ID}`,
-            kind: 'action',
-            label: 'Editor',
-            tooltip: 'Das Referenzmodell bearbeiten — Räume, Klassen, Zonen. Voller Zugriff, bewusst gewählt',
-            icon: PenLine,
-            run: (s) => s.setActiveDisciplineSystemId(EDITOR_ROLE_ID),
-            isActive: (s) => s.activeDisciplineSystemId === EDITOR_ROLE_ID,
-          },
-        ],
-      },
-      {
-        label: 'Plan',
-        items: [
-          {
-            id: 'plan2d',
-            kind: 'action',
-            label: '2D',
-            tooltip: 'Grundriss: ein Geschoss, geschnitten, orthogonal — ergänzt das 2D-Section-Werkzeug, ersetzt es nicht',
-            icon: TopView,
-            needsModel: true,
-            run: (s) => s.setViewMode('2d'),
-            isActive: (s) => s.viewMode === '2d',
-          },
-          {
-            id: 'plan3d',
-            kind: 'action',
-            label: '3D',
-            tooltip: 'Das Gebäude als Ganzes',
-            icon: IsometricView,
-            run: (s) => s.setViewMode('3d'),
-            isActive: (s) => s.viewMode === '3d',
-          },
-        ],
-      },
-      {
-        label: 'Rooms',
-        items: [
-          {
-            id: 'zonePaint',
-            kind: 'tool',
-            tool: 'zonePaint',
-            label: 'Zones',
-            tooltip: 'Zonen anlegen und Räume hineinmalen (IfcZone)',
-            icon: Brush,
-            needsModel: true,
-          },
-          {
-            id: 'roomTriage',
-            kind: 'panel',
-            panel: 'roomTriage',
-            label: 'Clean Rooms',
-            tooltip: 'Räume ohne Nummer, ohne Bezeichnung oder doppelt vergeben einzeln nachtragen — oder als Splitter der Wanderkennung verwerfen',
-            icon: DoorOpen,
-            needsModel: true,
-          },
-          {
-            id: 'doorNumbers',
-            kind: 'panel',
-            panel: 'doorNumbers',
-            label: 'Türnummern',
-            tooltip: 'Türen nach dem Raum nummerieren, aus dem man durch sie flüchtet — und sie mit beiden angrenzenden Räumen verknüpfen',
-            icon: DoorClosed,
-            needsModel: true,
-          },
-        ],
-      },
-      {
-        label: 'Levels',
-        items: [
-          {
-            id: 'heights',
-            kind: 'panel',
-            panel: 'heights',
-            label: 'Höhen & Lage',
-            tooltip: 'Geschosskoten, Stockwerkshöhen und die geltenden Einheiten dieses Projekts',
-            icon: Ruler,
-          },
-        ],
-      },
-    ],
-  },
+/* ── Items more than one module shows ──
+   The same object on two tabs is one tool rendered twice (see the note on
+   shared items above), so a module imports these rather than copying them. */
 
-  {
-    id: 'fire',
-    label: 'Fire',
-    intro: 'Brandschutz: Abschnitte, Fluchtwege, die Brandmeldeanlage und ihre Plansymbole.',
-    groups: [
-      roleGroup('fire'),
-      { label: 'Devices', items: [ADD_ELEMENT, PRODUCT_LIBRARY] },
-      { label: 'Compartments', items: [COMPARTMENTS] },
-      {
-        label: 'Escape',
-        items: [
-          {
-            id: 'spaceGraph',
-            kind: 'toggle',
-            label: 'SpatialGraph',
-            ribbonLabel: 'Spatial\u00ADGraph',
-            tooltip: 'Räume als Punkte, Türen als Linien, dazu die Anzahl Türen bis ins Sichere — die Grundlage von Fluchtwegen und Türnummern, sichtbar gemacht',
-            icon: Waypoints,
-            needsModel: true,
-            read: (s) => s.showSpaceGraph,
-            write: (s, next) => s.setShowSpaceGraph(next),
-          },
-        ],
-      },
-      {
-        label: 'Detection',
-        items: [
-          {
-            id: 'wiring',
-            kind: 'panel',
-            panel: 'wiring',
-            label: 'Verkabeln',
-            tooltip: 'Melder der Reihe nach anklicken, wie das Kabel läuft — legt Anschlüsse, Verbindungen und den Melderkreis an',
-            icon: Cable,
-            needsModel: true,
-          },
-          {
-            id: 'detectorGroups',
-            kind: 'panel',
-            panel: 'detectorGroups',
-            label: 'Meldergruppen',
-            ribbonLabel: 'Melder\u00ADgruppen',
-            tooltip: 'Je Auslösezone einen Melderkreis bilden und die Melder mit ihrem Kennzeichen beschriften',
-            icon: Radio,
-            needsModel: true,
-          },
-        ],
-      },
-      {
-        label: 'Symbols',
-        items: [
-          {
-            id: 'symbolCatalog',
-            kind: 'dialog',
-            Dialog: SymbolCatalogPanel,
-            label: 'Symbolkatalog',
-            ribbonLabel: 'Symbol\u00ADkatalog',
-            tooltip: 'Die Plansymbole abgleichen, die eine Fachklasse auf der Zeichnung bekommt',
-            icon: Shapes,
-          },
-        ],
-      },
-    ],
-  },
+export const PLAN_2D: DisciplineItem = {
+  id: 'plan2d',
+  kind: 'action',
+  label: '2D',
+  tooltip: 'Grundriss: ein Geschoss, geschnitten, orthogonal — ergänzt das 2D-Section-Werkzeug, ersetzt es nicht',
+  icon: TopView,
+  needsModel: true,
+  run: (s) => s.setViewMode('2d'),
+  isActive: (s) => s.viewMode === '2d',
+};
 
-  {
-    id: 'security',
-    label: 'Security',
-    intro: 'Sicherheit: Zutritt, Video, Einbruch und Ortung — die Anlage wählen, Geräte setzen, Zonen ziehen.',
-    groups: [
-      roleGroup('security'),
-      { label: 'Devices', items: [ADD_ELEMENT, PRODUCT_LIBRARY] },
-      { label: 'Zones', items: [COMPARTMENTS] },
-    ],
-  },
+export const PLAN_3D: DisciplineItem = {
+  id: 'plan3d',
+  kind: 'action',
+  label: '3D',
+  tooltip: 'Das Gebäude als Ganzes',
+  icon: IsometricView,
+  run: (s) => s.setViewMode('3d'),
+  isActive: (s) => s.viewMode === '3d',
+};
 
-  {
-    id: 'automation',
-    label: 'Automation',
-    intro: 'Gebäudeautomation: Primäranlagen und Raumautomation — die Anlage wählen und ihre Geräte setzen.',
-    groups: [
-      roleGroup('automation'),
-      { label: 'Devices', items: [ADD_ELEMENT, PRODUCT_LIBRARY] },
-    ],
-  },
-];
+export const ROOM_TRIAGE: DisciplineItem = {
+  id: 'roomTriage',
+  kind: 'panel',
+  panel: 'roomTriage',
+  label: 'Clean Rooms',
+  tooltip: 'Räume ohne Nummer, ohne Bezeichnung oder doppelt vergeben einzeln nachtragen — oder als Splitter der Wanderkennung verwerfen',
+  icon: DoorOpen,
+  needsModel: true,
+};
 
-/** The tab with this id, or `null` for a base tab. */
-export function disciplineTab(id: RibbonTabId): DisciplineTab | null {
-  return DISCIPLINE_TABS.find((tab) => tab.id === id) ?? null;
-}
+export const DOOR_NUMBERS: DisciplineItem = {
+  id: 'doorNumbers',
+  kind: 'panel',
+  panel: 'doorNumbers',
+  label: 'Türnummern',
+  tooltip: 'Türen nach dem Raum nummerieren, aus dem man durch sie flüchtet — und sie mit beiden angrenzenden Räumen verknüpfen',
+  icon: DoorClosed,
+  needsModel: true,
+};

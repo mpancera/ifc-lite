@@ -13,14 +13,15 @@
  * hier steht nur, was jemand beim Öffnen der App wissen muss.
  *
  * Beim Ergänzen: `where` ist der Ribbon-Pfad, wie er in der Oberfläche
- * steht (also "Architecture › Rooms › Zones", nicht der Komponentenname),
+ * steht (also "Architektur › Rooms › Zones", nicht der Komponentenname),
  * damit die Zeile auch als Wegbeschreibung taugt.
  *
- * Die Ergänzungen dieses Forks liegen in fünf eigenen Registern — Data,
- * Architecture, Fire, Security, Automation — rechts der sechs Register von
- * IFClite, die unverändert bleiben. Ein `where`, das mit einem dieser fünf
- * beginnt, wird gegen `components/viewer/disciplines/definitions.ts`
- * geprüft (definitions.test.ts), damit die Wegbeschreibung nicht veraltet.
+ * Die Ergänzungen dieses Forks liegen rechts der sechs Register von IFClite,
+ * die unverändert bleiben: Data und je ein Register pro Fachmodul
+ * (Architektur, Innenausbau, Brandschutzkonzept, Brandmeldeanlage,
+ * Sicherheitstechnik, Automation; `src/fachmodule`). Ein `where`, das mit
+ * einem dieser Register beginnt, wird gegen dessen Definition geprüft
+ * (definitions.test.ts), damit die Wegbeschreibung nicht veraltet.
  */
 
 /** Woher eine Funktion stammt: Basis-App oder dieser Fork. */
@@ -396,7 +397,7 @@ export const FEATURE_SECTIONS: FeatureSection[] = [
       },
       {
         name: 'Einheiten-Übersicht',
-        where: 'Architecture › Levels › Höhen & Lage',
+        where: 'Architektur › Levels › Höhen & Lage',
         what: 'Was jedes geladene Modell tatsächlich als Einheit deklariert — und wo zwei sich widersprechen.',
         origin: 'ifcedit',
       },
@@ -422,7 +423,7 @@ export const FEATURE_SECTIONS: FeatureSection[] = [
       },
       {
         name: 'Plan-Modus',
-        where: 'Architecture › Plan › 2D',
+        where: 'Architektur › Plan › 2D',
         what: 'Ein Geschoss, geschnitten, orthografisch, solo geschaltet — und auf dem Weg zurück wieder so, wie es vorher war.',
         origin: 'ifcedit',
       },
@@ -471,7 +472,7 @@ export const FEATURE_SECTIONS: FeatureSection[] = [
       },
       {
         name: 'DXF-Unterlage',
-        where: 'Architecture › Plan › 2D',
+        where: 'Architektur › Plan › 2D',
         what: 'Einen gescannten oder exportierten Plan unterlegen und je Geschoss zuweisen.',
         origin: 'ifcedit',
       },
@@ -548,13 +549,13 @@ export const FEATURE_SECTIONS: FeatureSection[] = [
       },
       {
         name: 'Zonen',
-        where: 'Architecture › Rooms › Zones',
+        where: 'Architektur › Rooms › Zones',
         what: 'Räume zu einer IfcZone zusammenfassen — als IFC-Beziehung geschrieben, also überlebt sie den Export. Farbe und Thema hängen an der Zone selbst.',
         origin: 'ifcedit',
       },
       {
         name: 'Kompartimente',
-        where: 'Fire › Compartments › Compartments',
+        where: 'Brandschutzkonzept › Compartments › Compartments',
         what: 'Brandabschnitte und ähnliche Bereiche über Geschosse hinweg, mit Zyklusschutz bei verketteten Zugehörigkeiten.',
         origin: 'ifcedit',
       },
@@ -566,25 +567,25 @@ export const FEATURE_SECTIONS: FeatureSection[] = [
       },
       {
         name: 'Clean Rooms',
-        where: 'Architecture › Rooms › Clean Rooms',
+        where: 'Architektur › Rooms › Clean Rooms',
         what: 'Räume ohne Nummer, ohne Bezeichnung oder doppelt vergeben — einzeln nachgetragen oder als Splitter der Wanderkennung verworfen, mit Wiederherstellung.',
         origin: 'ifcedit',
       },
       {
         name: 'Türnummern',
-        where: 'Architecture › Rooms › Türnummern',
+        where: 'Architektur › Rooms › Türnummern',
         what: 'Türen nach dem Raum nummerieren, aus dem man durch sie flüchtet, und mit beiden angrenzenden Räumen verknüpfen — nach den Räumen, weil die Nummer aus der Raumnummer entsteht.',
         origin: 'ifcedit',
       },
       {
         name: 'Rollen je Register',
-        where: 'Fire › Role › Branddetektion, und ebenso unter Security und Automation',
+        where: 'Brandmeldeanlage › Role › Branddetektion, und ebenso unter Sicherheitstechnik und Automation',
         what: 'Jedes Disziplin-Register beginnt mit seinen Anlagen: ein Klick auf Branddetektion oder Zutrittskontrolle wählt die Rolle, in die ab dann platziert wird.',
         origin: 'ifcedit',
       },
       {
         name: 'SpatialGraph',
-        where: 'Fire › Escape › SpatialGraph',
+        where: 'Brandschutzkonzept › Escape › SpatialGraph',
         what: 'Räume als Punkte, Türen als Linien, dazu die Zahl der Türen bis ins Freie — als Overlay über Plan oder Modell, die Grundlage von Fluchtwegen und Türnummern.',
         origin: 'ifcedit',
       },
@@ -602,19 +603,19 @@ export const FEATURE_SECTIONS: FeatureSection[] = [
       },
       {
         name: 'Verkabeln',
-        where: 'Fire › Detection › Verkabeln',
+        where: 'Brandmeldeanlage › Detection › Verkabeln',
         what: 'Melder der Reihe nach anklicken, wie das Kabel läuft: legt Anschlüsse, Verbindungen und den Melderkreis (IfcDistributionCircuit) an, die Zentrale gleich mit.',
         origin: 'ifcedit',
       },
       {
         name: 'Meldergruppen',
-        where: 'Fire › Detection › Meldergruppen',
+        where: 'Brandmeldeanlage › Detection › Meldergruppen',
         what: 'Je Auslösezone einen Melderkreis bilden (IfcGroup) und die Melder mit ihrem Kennzeichen beschriften.',
         origin: 'ifcedit',
       },
       {
         name: 'Symbolkatalog',
-        where: 'Fire › Symbols › Symbolkatalog',
+        where: 'Brandmeldeanlage › Symbols › Symbolkatalog',
         what: 'Die Plansymbole je Fachklasse — eigene Zeichnung nach SES-Vorgabe, vom eigenen Server geladen, mit Namensnennung des Verbands.',
         origin: 'ifcedit',
       },
@@ -634,19 +635,19 @@ export const FEATURE_SECTIONS: FeatureSection[] = [
       },
       {
         name: 'Referenz-Höhensystem',
-        where: 'Architecture › Levels › Höhen & Lage',
+        where: 'Architektur › Levels › Höhen & Lage',
         what: 'Geschosshöhen als eine projektweite Referenz — von Hand definierbar, bevor überhaupt ein Modell existiert.',
         origin: 'ifcedit',
       },
       {
         name: 'Modellabgleich',
-        where: 'Architecture › Levels › Höhen & Lage',
+        where: 'Architektur › Levels › Höhen & Lage',
         what: 'Was jedes geladene Modell an Geschossen und Höhen mitbringt, gegen die Referenz gestellt.',
         origin: 'ifcedit',
       },
       {
         name: 'Höhensystem exportieren',
-        where: 'Architecture › Levels › Höhen & Lage',
+        where: 'Architektur › Levels › Höhen & Lage',
         what: 'Als heights.json in den Projektordner, benannt nach dem Projekt.',
         origin: 'ifcedit',
       },
@@ -752,7 +753,7 @@ export const FEATURE_SECTIONS: FeatureSection[] = [
       {
         name: 'Disziplin-Register',
         where: 'Ribbon, rechts der sechs Basis-Register; in der klassischen Leiste das Menü mit dem Helm',
-        what: 'Alles, was dieser Fork ergänzt, liegt in fünf eigenen Registern — Data, Architecture, Fire, Security, Automation. Die sechs Register von IFClite bleiben, wie sie sind.',
+        what: 'Alles, was dieser Fork ergänzt, liegt in eigenen Registern: Data und je eines pro Fachmodul (Architektur, Innenausbau, Brandschutzkonzept, Brandmeldeanlage, Sicherheitstechnik, Automation). Welche Fachmodule erscheinen, legt die Deployment-Config fest. Die sechs Register von IFClite bleiben, wie sie sind.',
         origin: 'ifcedit',
       },
       {

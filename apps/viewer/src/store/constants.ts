@@ -7,6 +7,7 @@
  */
 
 import type { TypeVisibility } from './types.js';
+import type { FachmodulId } from '../fachmodule/katalog.js';
 import { readThemePreference } from '@/lib/theme-preference.js';
 
 // Load-time geometry fidelity (mode, tier, sticky `?geomTier=` override) now
@@ -206,11 +207,10 @@ export function clearRetiredToolbarStylePreference(): void {
 clearRetiredToolbarStylePreference();
 
 /** Ribbon tab strip contexts, in strip order. The six base tabs are upstream's;
- *  the five after them are this fork's discipline registers
- *  (`components/viewer/disciplines/definitions.ts`). */
+ *  the ones after them are this fork's discipline registers (`src/fachmodule`). */
 export type RibbonTabId =
   | 'file' | 'home' | 'view' | 'elements' | 'analyze' | 'author'
-  | 'data' | 'architecture' | 'fire' | 'security' | 'automation';
+  | 'data' | FachmodulId;
 
 /** Home first: it holds the everyday tool and camera loop. */
 export const RIBBON_DEFAULT_TAB: RibbonTabId = 'home';

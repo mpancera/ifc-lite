@@ -36,8 +36,8 @@ import { DeferredExtensionToolbarSlot } from '@/components/extensions/DeferredEx
 import { useFileCommands } from '../toolbar/useFileCommands';
 import { HomeTab } from './tabs/HomeTab';
 import { RibbonBand } from './RibbonBand';
-// Fork: the discipline registers after the base tabs (`disciplines/definitions.ts`).
-import { DISCIPLINE_TABS, disciplineTab } from '../disciplines/definitions';
+// fork: fachmodule — Data and the switched-on discipline modules (`src/fachmodule`).
+import { visibleDisciplineTabs, disciplineTab } from '@/fachmodule';
 import { DisciplineRibbonTab } from '../disciplines/DisciplineRibbonTab';
 import { RibbonSwitchNotice } from './RibbonSwitchNotice';
 import { useRibbonContextualTab } from './useRibbonContextualTab';
@@ -65,6 +65,7 @@ export function RibbonToolbar({ onShowShortcuts }: RibbonToolbarProps = {} as Ri
   const unboundedStreaming = useViewerStore((s) => hasUnboundedStreamingModel(s.models));
   const canEdit = useViewerStore((s) => s.canCollabEdit()) && !unboundedStreaming;
   const tabs = availableRibbonTabs();
+  const disciplineTabs = visibleDisciplineTabs();
   const storedTab = useViewerStore((s) => s.ribbonTab);
   const activeTab = tabs.some((tab) => tab.id === storedTab) || disciplineTab(storedTab) ? storedTab : 'home';
   // Null for the base tabs; those render their hand-laid components below.
@@ -126,10 +127,10 @@ export function RibbonToolbar({ onShowShortcuts }: RibbonToolbarProps = {} as Ri
             );
           })}
           {/* Fork: hairline between the base modeller and the discipline registers. */}
-          {DISCIPLINE_TABS.length > 0 && (
+          {disciplineTabs.length > 0 && (
             <span aria-hidden="true" className="mx-1 mb-2 h-4 w-px self-center bg-border" />
           )}
-          {DISCIPLINE_TABS.map((tab) => {
+          {disciplineTabs.map((tab) => {
             const isActive = tab.id === activeTab;
             return (
               <TabsTrigger
