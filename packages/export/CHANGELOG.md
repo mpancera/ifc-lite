@@ -1,5 +1,175 @@
 # @ifc-lite/export
 
+## 7.2.0
+
+### Minor Changes
+
+- [#12646](https://github.com/LTplus-AG/ifc-lite/pull/12646) [`14b59ed`](https://github.com/LTplus-AG/ifc-lite/commit/14b59ed48d274cf0bffa54f4e56fe3ef909d10ad) Thanks [@louistrue](https://github.com/louistrue)! - Unedited full exports from IFC4 or IFC4X3 to IFC2X3 convert straight indexed poly curves to polylines. Exports with `visibleOnly: true`, applied edits, a subset of entities, or geometry excluded skip the indexed-curve source pre-pass, as do delta-only and merge exports. An IfcIndexedPolyCurve whose Segments are absent or only IfcLineIndex is written as an IfcPolyline of IfcCartesianPoint, 2D or 3D as its point list is, with one shared point per index used and the point list omitted once nothing else names it. A curve with an IfcArcIndex segment has no exact IFC2X3 polyline and is refused with that reason. The export warnings, and the conversion loss preview that `ifc-lite convert` and the MCP tools check first, say how many curves became polylines and name any `SelfIntersect` flag or point-list `TagList` dropped. The loss report lists curves written with nothing lost in a new `converted` field, which `hasLoss` ignores; MCP `model_convert` returns them in a `converted` field beside `lossReport`. `analyzeConversionLoss` takes `{ sourcePrePasses: false }` for an export that runs no source pre-pass; MCP `model_merge` passes it, so a merge still refuses these curves up front rather than partway through.
+
+### Patch Changes
+
+- Updated dependencies [[`c3da06e`](https://github.com/LTplus-AG/ifc-lite/commit/c3da06e7ec70bb257ce966855afdf7419fe93ded), [`ae898f2`](https://github.com/LTplus-AG/ifc-lite/commit/ae898f2fb996365d5ab48f54f5823382a1b04419), [`dbad45b`](https://github.com/LTplus-AG/ifc-lite/commit/dbad45bbd8fdbb873722ddfc760528a5655ebc32), [`94d4861`](https://github.com/LTplus-AG/ifc-lite/commit/94d48617f9f29998f77c783cba8f48d812dbb603), [`aaf26a4`](https://github.com/LTplus-AG/ifc-lite/commit/aaf26a4ce266a007b436ea52d4272e2b32ca34db), [`c286451`](https://github.com/LTplus-AG/ifc-lite/commit/c286451bff3d40af45a54409a4207beed4c2bc3a), [`2ae7138`](https://github.com/LTplus-AG/ifc-lite/commit/2ae71385c834ecd399d72a5e1fad4ffc5b1618c6)]:
+  - @ifc-lite/geometry@10.1.0
+  - @ifc-lite/parser@11.4.3
+  - @ifc-lite/ifcx@4.8.1
+  - @ifc-lite/mutations@4.2.3
+
+## 7.1.2
+
+### Patch Changes
+
+- [#12367](https://github.com/LTplus-AG/ifc-lite/pull/12367) [`4b387c4`](https://github.com/LTplus-AG/ifc-lite/commit/4b387c4b9c16f99a8f987cfb002dabf7c4937e02) Thanks [@petruconduraru](https://github.com/petruconduraru)! - An IFC2X3 `IfcDiscreteAccessoryType`, `IfcFastenerType` or `IfcMechanicalFastenerType` converted to IFC4 or IFC4X3 now gets `.NOTDEFINED.` in `PredefinedType`, which those schemas require, instead of `$`. The slot did not exist in IFC2X3, so the source offers no value, and `ElementType` and every other carried value are unchanged. The TypeScript and Rust converters read one generated table of required slots whose enum has `NOTDEFINED`, so no other type changes.
+
+- [#12584](https://github.com/LTplus-AG/ifc-lite/pull/12584) [`0fd9dc4`](https://github.com/LTplus-AG/ifc-lite/commit/0fd9dc43e7be1bc0c9f1cbbf99d105b1e7bef543) Thanks [@petruconduraru](https://github.com/petruconduraru)! - Keep a property's own Unit when its property set is edited and exported: an edited property whose edit names no unit now keeps its source Unit reference instead of losing every non-length unit to `$`.
+
+- [#12523](https://github.com/LTplus-AG/ifc-lite/pull/12523) [`fa1fd8a`](https://github.com/LTplus-AG/ifc-lite/commit/fa1fd8ab4678ee426fecb15ee6ec151e810cebee) Thanks [@petruconduraru](https://github.com/petruconduraru)! - Merging files that hold the same product no longer writes the shape and placement of the copy that was dropped. They had no owner, so the merged file was invalid. Records another written record still uses are kept, and styled items, layer assignments and shape aspects that pointed at a removed record are removed or shortened.
+- Updated dependencies [[`973dd61`](https://github.com/LTplus-AG/ifc-lite/commit/973dd61a7974e28902fe8d3004ac477cc88254ac), [`ec8c968`](https://github.com/LTplus-AG/ifc-lite/commit/ec8c968baeb3940eef9ed2af3ac060c7cb286ca7), [`eb2d009`](https://github.com/LTplus-AG/ifc-lite/commit/eb2d0097de9069e2707271655540fa9a3fb144c2), [`899f3d3`](https://github.com/LTplus-AG/ifc-lite/commit/899f3d3e7c5c2c4594972a13dcf199bcf654d767), [`2611bea`](https://github.com/LTplus-AG/ifc-lite/commit/2611bea37407cc2bdff9365e888d8d857df43632), [`36e5633`](https://github.com/LTplus-AG/ifc-lite/commit/36e5633a6d31a36a79c34c769ab2dd4d4586c515)]:
+  - @ifc-lite/parser@11.4.1
+  - @ifc-lite/geometry@10.0.0
+  - @ifc-lite/ifcx@4.8.0
+  - @ifc-lite/mutations@4.2.2
+
+## 7.1.1
+
+### Patch Changes
+
+- [#12295](https://github.com/LTplus-AG/ifc-lite/pull/12295) [`aa3e7d9`](https://github.com/LTplus-AG/ifc-lite/commit/aa3e7d9aecfd08eff2068f0118c4f1fbcb5a711b) Thanks [@louistrue](https://github.com/louistrue)! - Georeferencing now reads the IFC4X3 coordinate operations carried as property sets in IFC2x3 and IFC4 files: `ePset_MapConversionScaled`, `ePset_RigidOperation` and `ePset_GeographicCRS` (any casing), with the entity attribute names as property names. They are read after the IFC4 entities, where `ePset_MapConversion` already was.
+  
+  - `ePset_MapConversionScaled` places the model like `IfcMapConversionScaled`, FactorX/Y/Z included. Beside an `ePset_MapConversion` it supplies the factors, and `ePset_MapConversion` wins where both name a property.
+  - `ePset_RigidOperation` (FirstCoordinate, SecondCoordinate, Height) is a pure translation, like `IfcRigidOperation`. It is refused in the same cases: mixed or untyped coordinates, plane angles without a geographic CRS, lengths against one, or an angle unit that cannot be resolved. The viewer shows it read-only.
+  - `ePset_GeographicCRS` declares a lon/lat CRS. Plane-angle coordinates use its `AngleUnit` label (DEGREE, RADIAN, GRAD), else the project's plane-angle unit.
+  
+  All three report the `ePSetMapConversion` source, so their offsets are read in the project length unit as before. FactorX/Y/Z are now also read from an `ePset_MapConversion` that carries them, and refuse the placement when out of range, like its other members.
+  
+  An `ePset_RigidOperation` is treated like an `IfcRigidOperation` downstream: the SDK's `bim.georef.get()` reports it as `RigidOperation` and `update` refuses it, georef-check labels it (and an `ePset_GeographicCRS`) as the rigid operation and geographic CRS it carries, and `ifc-lite site-context` refuses it as no map conversion. `bim.georef` counts the three new sets as convention sets when the reader uses them: `update` refuses while one is present (it does not edit them), and `remove` and `set` with `replace` delete every convention copy and list it. While one is present, a property edit makes `get()` report the file's own reading as `untrusted`, with a map unit no write carries. A set the reader ignores (an `ePset_GeographicCRS` beside an `ePset_ProjectedCRS`) neither georeferences the model nor blocks a write.
+  
+  A normalized merge (`unitReconciliation: 'normalize'`) keeps an `ePset_RigidOperation` model where it was: its coordinates stay as written when the CRS set names a MapUnit, and are rescaled as project lengths otherwise.
+- Updated dependencies [[`aa3e7d9`](https://github.com/LTplus-AG/ifc-lite/commit/aa3e7d9aecfd08eff2068f0118c4f1fbcb5a711b)]:
+  - @ifc-lite/parser@11.4.0
+
+## 7.1.0
+
+### Minor Changes
+
+- [#12199](https://github.com/LTplus-AG/ifc-lite/pull/12199) [`587149c`](https://github.com/LTplus-AG/ifc-lite/commit/587149c4c155dfdad56a14fa4798e2a001bf0b41) Thanks [@louistrue](https://github.com/louistrue)! - GeoParquet footprints (`export_bos_with_footprints` in the `ifc-lite-export` crate): the `Footprint` column is now always a WKB MultiPolygon. An element with one outline becomes a MultiPolygon with one member, and the `geo` metadata lists `geometry_types: ["MultiPolygon"]`. Readers see a single geometry type: GDAL converts the table to GeoPackage without `-nlt PROMOTE_TO_MULTI` and without warnings. The shapes, `FootprintBbox` and the other columns are unchanged.
+
+### Patch Changes
+
+- [#12275](https://github.com/LTplus-AG/ifc-lite/pull/12275) [`501e0b5`](https://github.com/LTplus-AG/ifc-lite/commit/501e0b5589a73a4959063da2fabc1fedbb0a44e8) Thanks [@petruconduraru](https://github.com/petruconduraru)! - `anonymize` no longer writes `$` into `IfcApplication.Version`, which is
+  mandatory in IFC2X3, IFC4 and IFC4X3 and made the anonymized file fail schema
+  validation ("Attribute not optional"). The original build string is still
+  dropped; each application now gets its own `Anonymous-<n>` value, so two
+  applications of one tool keep a unique (ApplicationFullName, Version) pair
+  (UNIQUE rule UR2).
+
+- [#12291](https://github.com/LTplus-AG/ifc-lite/pull/12291) [`1080897`](https://github.com/LTplus-AG/ifc-lite/commit/10808974b893aa570c5934b9fb445ac279a8eb0c) Thanks [@petruconduraru](https://github.com/petruconduraru)! - Merging two files that hold the same product no longer loses the second file's shape when the first has none. The kept product takes the second file's shape, and its placement too when it has none, as long as the shape cannot move: the placements must resolve to the same position, and the shape must sit in the merged file's own context. When a repeated product's shape or placement differs and is not used, the merge reports it once in its warnings, with the count and the first GlobalIds.
+
+- [#12284](https://github.com/LTplus-AG/ifc-lite/pull/12284) [`37b1b19`](https://github.com/LTplus-AG/ifc-lite/commit/37b1b19008d5d8bc7c5d9b960278f685610705f1) Thanks [@louistrue](https://github.com/louistrue)! - `@ifc-lite/data` now exports the one way to yield to the event loop:
+  `yieldForPaint()` (a `setTimeout(0)` timer while the tab is visible or there
+  is no document, `yieldToTask` while hidden), `yieldToEventLoop()`
+  (`scheduler.yield()` where available, else a MessageChannel task or the
+  fallback passed in), `yieldToTask()` (a MessageChannel task
+  that lets queued React renders run first) and `yieldToTimer()` (a plain
+  `setTimeout(0)`, for steps that must run after a queued timer). The local
+  copies and inline `setTimeout(0)` yields across these packages now call them.
+  
+  Yields that used `setTimeout(0)` and now call `yieldForPaint` behave as before
+  in a visible tab, in Node and in workers, but no longer slow to one yield per
+  second in a hidden tab. The clash kernel and the viewer's model-open check keep
+  a plain timer (`yieldToTimer`) because they depend on timer order, so their
+  hidden-tab pace is unchanged. The native geometry stream and
+  `buildSpatialIndexAsync` keep their exact previous yields (the stream still
+  falls back to a timer where `scheduler.yield` is missing, as in WebKit Tauri
+  shells). The native Tauri bridge no longer leaks a MessagePort per yield.
+  `@ifc-lite/rules`' `yieldToEventLoop` export is now a re-export of the shared
+  helper; in Node it uses a MessageChannel instead of `setImmediate`.
+- Updated dependencies [[`e6d073b`](https://github.com/LTplus-AG/ifc-lite/commit/e6d073bb4ba6130bba0d0475ba4f1284506cf314), [`1266f4d`](https://github.com/LTplus-AG/ifc-lite/commit/1266f4dbd392ba7a5f374d3ae6d2c82497fe37a6), [`37b1b19`](https://github.com/LTplus-AG/ifc-lite/commit/37b1b19008d5d8bc7c5d9b960278f685610705f1), [`f69ef87`](https://github.com/LTplus-AG/ifc-lite/commit/f69ef87384d482bf19de0e80693491cec7151d44)]:
+  - @ifc-lite/ifcx@4.7.2
+  - @ifc-lite/geometry@9.1.0
+  - @ifc-lite/data@7.2.0
+  - @ifc-lite/parser@11.3.0
+  - @ifc-lite/mutations@4.2.1
+
+## 7.0.1
+
+### Patch Changes
+
+- [#12080](https://github.com/LTplus-AG/ifc-lite/pull/12080) [`282fc7d`](https://github.com/LTplus-AG/ifc-lite/commit/282fc7da4fd238969c25b5b39791d1495432c242) Thanks [@louistrue](https://github.com/louistrue)! - Files declaring an IFC 4.4 draft schema (`IFC4X4_DEV_*`, `IFC4X4_PREVIEW_*`)
+  now read as IFC4X3, the family 4.4 extends, instead of IFC4. TS and Rust share
+  the rule and its parity vectors. The parser reports a `schema:` diagnostic for
+  such files (a warning in the CLI), and re-export without conversion keeps the
+  original `FILE_SCHEMA` token. An IDS `ifcVersion` spelled that way maps the
+  same way. `schemaFromIdentifier` is now exported from `@ifc-lite/parser`.
+- Updated dependencies [[`40affb8`](https://github.com/LTplus-AG/ifc-lite/commit/40affb80857d2d0ce7562a235c1fc25bb4d22a75), [`282fc7d`](https://github.com/LTplus-AG/ifc-lite/commit/282fc7da4fd238969c25b5b39791d1495432c242)]:
+  - @ifc-lite/encoding@2.5.0
+  - @ifc-lite/parser@11.2.0
+
+## 7.0.0
+
+### Major Changes
+
+- [#11421](https://github.com/LTplus-AG/ifc-lite/pull/11421) [`19390b0`](https://github.com/LTplus-AG/ifc-lite/commit/19390b0bc5754707cf303bfbfbfe467c6933bcb6) Thanks [@petruconduraru](https://github.com/petruconduraru)! - A full IFC2X3 to IFC4 export now writes an incomplete varying structural action as an IfcStructuralCurveAction or IfcStructuralSurfaceAction with PredefinedType CONST, as the subset export does. It keeps a usable initial load, links the retained reaction through an IfcRelAssignsToProduct named Causes, and reports the omitted varying locations and subsequent loads.
+  
+  **Breaking change.** When the constant fallback has no usable initial AppliedLoad, TypeScript `StepExporter.export` throws and the Rust single-model STEP writers return an error identifying the action. Previously a full export returned STEP output for this input. Merged-writer conversion is tracked separately in [#11698](https://github.com/LTplus-AG/ifc-lite/issues/11698).
+
+### Minor Changes
+
+- [#11623](https://github.com/LTplus-AG/ifc-lite/pull/11623) [`96e3cbb`](https://github.com/LTplus-AG/ifc-lite/commit/96e3cbbdc96250426966346a278f75596fcce309) Thanks [@louistrue](https://github.com/louistrue)! - Expose CityJSON, CityJSONSeq, Honeybee, Dragonfly, JSON-LD and binary glTF exports in MCP. Apply storey, property and limit filters on isolating exports. Share Rust export calls between the CLI and MCP.
+
+- [#11622](https://github.com/LTplus-AG/ifc-lite/pull/11622) [`bd51038`](https://github.com/LTplus-AG/ifc-lite/commit/bd5103847a0fa5b2ae928ac4c34ce19a954c9c56) Thanks [@louistrue](https://github.com/louistrue)! - Expose model statistics, geometry diagnostics and delivery recipes through MCP. Share the calculation and recipe evaluation with the CLI.
+
+- [#11583](https://github.com/LTplus-AG/ifc-lite/pull/11583) [`9b9980f`](https://github.com/LTplus-AG/ifc-lite/commit/9b9980f0718a68e95a7a435b8d82355cbd92892f) Thanks [@louistrue](https://github.com/louistrue)! - MCP: add `model_merge`, `model_convert`, `model_extract`, `model_anonymize`, `model_simplify` and `model_lod`, the CLI's model transforms. Each writes to `file_path` (replacing a file already there, never a loaded model's source) and declares a title, annotations and an `outputSchema`; tools can now declare `outputSchema` in `tools/list`.
+  
+  `@ifc-lite/export` now holds the raw STEP subset engine behind `ifc-lite extract-entities` (`parseStep`, `selectSubsetSeeds`, `buildSubset`, `serializeSubset`, and `SubsetSelectionError` for selectors that match nothing), so the CLI and MCP share one implementation.
+  
+  `ifc-lite extract-entities --storey` now matches the storey's decoded Name exactly, then its LongName (doubled quotes, `\X2\` escapes and raw UTF-8 included), instead of any quoted text in the record, refuses a name two storeys share, reads a bare number that is no storey id as a name, and selects the storey plus its elements by spatial ownership: contained in it or in a space it aggregates (openings and assembly parts follow their host), with the placement chain deciding only for elements no storey owns. Elements assigned to one storey stay with that storey even if another storey shares its placement. Unassigned elements can match both.
+  
+  The subset parser treats `/* */` comments as trivia (between records, inside records and around references), finds `DATA;` outside header strings, and reads a record that follows `DATA;` on the same line. Void, fill and projection relations are kept with their host.
+  
+  The parser exports `detectSchemaVersion` for header-based schema resolution without a full parse. CLI extraction uses this resolver for subtype and placement selection.
+
+- [#11565](https://github.com/LTplus-AG/ifc-lite/pull/11565) [`a3c9e30`](https://github.com/LTplus-AG/ifc-lite/commit/a3c9e30b544db1fb3958615077b3da550d56a9ce) Thanks [@louistrue](https://github.com/louistrue)! - XLSX exports sanitize worksheet names and cap them at 31 UTF-16 units. Text cells over 32,767 UTF-16 units end in a visible ellipsis, including headers and list titles.
+
+### Patch Changes
+
+- [#11572](https://github.com/LTplus-AG/ifc-lite/pull/11572) [`85303b7`](https://github.com/LTplus-AG/ifc-lite/commit/85303b7953440b66b43aaa5653aa8dcb0181121a) Thanks [@louistrue](https://github.com/louistrue)! - The conversion loss report no longer names an attribute as lost when the source record leaves it unset, for every type-wide drop in either direction, as the Rust exporter counts. For example, an IFC2X3 `IfcRelAssignsTasks` with `TimeForTask` unset, an `IfcWorkPlan` with `UserDefinedControlType` unset, or an IFC4 `IfcWall` downgraded with `PredefinedType` unset. A populated slot, including `''` and `()`, is still reported, and so is a record the target schema cannot hold at all.
+
+- [#11685](https://github.com/LTplus-AG/ifc-lite/pull/11685) [`7899ace`](https://github.com/LTplus-AG/ifc-lite/commit/7899ace0390b09956df2c52086d71793d24b1bbe) Thanks [@louistrue](https://github.com/louistrue)! - Clear facility usage when converting a direct IfcFacilityPart to a storey, and name the original classification when an IFC2X3 proxy loses it.
+
+- [#11678](https://github.com/LTplus-AG/ifc-lite/pull/11678) [`52b0440`](https://github.com/LTplus-AG/ifc-lite/commit/52b0440a96cb8af6b0430456e4770d45e4737c8c) Thanks [@louistrue](https://github.com/louistrue)! - Upgrade IFC2X3 door and window styles to their IFC4 type entities. Typed doors and windows keep their assignments, and conversion reports the construction type and sizeability fields it drops.
+
+- [#11603](https://github.com/LTplus-AG/ifc-lite/pull/11603) [`99ef479`](https://github.com/LTplus-AG/ifc-lite/commit/99ef479bfd922dd2257357a1b59def1c42c5057c) Thanks [@louistrue](https://github.com/louistrue)! - An IFC2X3 → IFC4X3 export now reports a required slot left `$` in a record an attribute map wrote, as an IFC2X3 → IFC4 export already did. An IFC2X3 `IfcMechanicalMaterialProperties` or `IfcGeneralProfileProperties` with no measure to carry becomes `IfcMaterialProperties`/`IfcProfileProperties` with `Properties` unset, which IFC4X3 requires. The count uses IFC4X3's own required slots, so a slot IFC4X3 made optional is not reported. Rust's `StepStats::ifc4_required_slots_unfilled` still counts IFC4 slots only; the IFC4X3 count is in the warnings, as in TypeScript.
+
+- [#11139](https://github.com/LTplus-AG/ifc-lite/pull/11139) [`b0e48c5`](https://github.com/LTplus-AG/ifc-lite/commit/b0e48c55aecb80f7680ce78064cb4f01c77635e1) Thanks [@louistrue](https://github.com/louistrue)! - Omit IfcMaterialProperties when downgrading IFC5 to IFC2X3 and report the affected record IDs. The exporter has no IFC5 attribute registry to safely reorder the record.
+
+- [#11142](https://github.com/LTplus-AG/ifc-lite/pull/11142) [`88a28fe`](https://github.com/LTplus-AG/ifc-lite/commit/88a28fee98fa5b78f127834e8eda952f70b841a3) Thanks [@louistrue](https://github.com/louistrue)! - Keep a later compatible occurrence of a GlobalId in merged exports when schema pruning removes the earlier occurrence. The later model's references to it resolve to the surviving record. Relationships to the survivor can reclaim a single-valued inverse when pruning removes its earlier relationship.
+
+- [#11584](https://github.com/LTplus-AG/ifc-lite/pull/11584) [`8465f08`](https://github.com/LTplus-AG/ifc-lite/commit/8465f086e3510e903440dbbf6e17acacbfbacd60) Thanks [@louistrue](https://github.com/louistrue)! - An IFC4 → IFC2X3 export with edits now resolves an `IfcMaterialProperties` whose material set lost a member that was created and then deleted in the same session. The deleted member is left out of the set, as the writer leaves it out of the list, so the record names the surviving layer's `IfcMaterial` instead of being dropped.
+
+- [#11701](https://github.com/LTplus-AG/ifc-lite/pull/11701) [`fe3af00`](https://github.com/LTplus-AG/ifc-lite/commit/fe3af00f03370c5e979ab68a7f0e256d46776eae) Thanks [@louistrue](https://github.com/louistrue)! - Convert retained IFC2X3 varying structural actions using the surviving loads and representations when merging into IFC4.
+
+- [#11333](https://github.com/LTplus-AG/ifc-lite/pull/11333) [`0f03408`](https://github.com/LTplus-AG/ifc-lite/commit/0f0340808f474c498d462889a4d5b8874622638b) Thanks [@louistrue](https://github.com/louistrue)! - Normalize mass per length, moment of inertia, section modulus, and warping constant when merging IFC models with different length units. Use the projects' declared derived units and scale IFC2X3 profile lengths and areas alongside their derived measures. Values that carry their own units stay in those units, including table cells with an explicit unit on their matching column and samples with an explicit unit on their owning time series.
+
+- [#11610](https://github.com/LTplus-AG/ifc-lite/pull/11610) [`2d8aea8`](https://github.com/LTplus-AG/ifc-lite/commit/2d8aea843a38cc7c9f6e3aeab7926c3e9f92725d) Thanks [@louistrue](https://github.com/louistrue)! - An IFC2X3 → IFC4 or IFC4X3 export now leaves out a legacy date record (`IfcCalendarDate`, `IfcLocalTime`, `IfcDateAndTime`, `IfcCoordinatedUniversalTimeOffset`) that nothing references, even when no slot converts a date. Before, such a record was written verbatim against the new header with a "readers may reject" warning. Each omitted record is named in the export warnings (`[#2](https://github.com/LTplus-AG/ifc-lite/issues/2) (IFCCALENDARDATE) was omitted because nothing references it …`) and in the conversion loss report. A date record still referenced by an unconverted slot is kept and reported, as before. A clock whose minute or second the source left unset is still written with `00`, and the export now names each such slot in a warning.
+
+- [#11486](https://github.com/LTplus-AG/ifc-lite/pull/11486) [`44a4c34`](https://github.com/LTplus-AG/ifc-lite/commit/44a4c34bb16d90c54cfa4d2fb445e3e02abe9d24) Thanks [@petruconduraru](https://github.com/petruconduraru)! - Editing a property or quantity of a source set whose name is written with a STEP escape (`\X2\…`), an apostrophe or a backslash no longer leaves the source set on the element beside a regenerated copy: the exporter now compares the decoded set name, not the raw STEP text.
+
+- [#11661](https://github.com/LTplus-AG/ifc-lite/pull/11661) [`650d7ab`](https://github.com/LTplus-AG/ifc-lite/commit/650d7abe64d9726670ecbf882332b69f7a02a01f) Thanks [@louistrue](https://github.com/louistrue)! - Preserve electrical circuit assignments and report omitted retired property definitions and their dependent relationships when upgrading IFC2X3 to IFC4 or IFC4X3.
+
+- [#11696](https://github.com/LTplus-AG/ifc-lite/pull/11696) [`d5f0c37`](https://github.com/LTplus-AG/ifc-lite/commit/d5f0c3780bf12d2f85b6b8c561bd6d35cb73bd0c) Thanks [@louistrue](https://github.com/louistrue)! - When an element is retyped in IFC2X3, IFC4 or IFC4X3 STEP, export removes its newly incompatible type assignment and reports the removal. Other members of the relationship and compatible assignments are preserved.
+
+- [#11690](https://github.com/LTplus-AG/ifc-lite/pull/11690) [`907fdea`](https://github.com/LTplus-AG/ifc-lite/commit/907fdea1aac6bef209635d7dee2ba0cb8c283dad) Thanks [@louistrue](https://github.com/louistrue)! - An IFC2X3 to IFC4 or IFC4X3 export no longer writes an IfcRelSpaceBoundary that names no RelatedBuildingElement, which IFC2X3 allowed to be unset (the usual VIRTUAL boundary) and IFC4 requires, with an IfcVirtualElement behind a VIRTUAL one. The converter invents no element, so the boundary is left out, counted in the export warnings and listed in the conversion loss report; a boundary that names an element is unchanged. Records that name a left-out boundary drop the reference. A boundary edited in the same export is still written by the single-model exporters; the merged exporter leaves it out too.
+
+- [#11595](https://github.com/LTplus-AG/ifc-lite/pull/11595) [`b87ec15`](https://github.com/LTplus-AG/ifc-lite/commit/b87ec15fc30de65d3802e2f02ef94a4d21f75839) Thanks [@louistrue](https://github.com/louistrue)! - IFC2X3 ↔ IFC4X3 conversion maps the slots of `IfcStructuralLinearAction` and `IfcStructuralPlanarAction` by attribute name, as IFC2X3 ↔ IFC4 already did. The two layouts have the same length, so before this a positional copy wrote `CausedBy` into `ProjectedOrTrue` and `ProjectedOrTrue` into `PredefinedType`. An upgrade now writes `ProjectedOrTrue` in its slot with `PredefinedType` `.CONST.`, and names the omitted `CausedBy` in the export warnings. Carrying `CausedBy` as a relationship stays IFC4-only.
+
+- [#11664](https://github.com/LTplus-AG/ifc-lite/pull/11664) [`b36e49c`](https://github.com/LTplus-AG/ifc-lite/commit/b36e49c3ec69dc6d5fda3be3624fc6e456eb0909) Thanks [@louistrue](https://github.com/louistrue)! - Scale work-plan and work-schedule durations and total float by the applicable project time unit during IFC2X3 schema conversion.
+- Updated dependencies [[`88804a7`](https://github.com/LTplus-AG/ifc-lite/commit/88804a7468612e15a47c0febe09faccc3761742b), [`8b794d8`](https://github.com/LTplus-AG/ifc-lite/commit/8b794d852d7dafe16eacbd5509c38c145582140d), [`8b794d8`](https://github.com/LTplus-AG/ifc-lite/commit/8b794d852d7dafe16eacbd5509c38c145582140d), [`bfd1425`](https://github.com/LTplus-AG/ifc-lite/commit/bfd142593721305eb6ad2485350c8d6b07321782), [`001b137`](https://github.com/LTplus-AG/ifc-lite/commit/001b137c5ebcef02d7653d3a97df718e392716a9), [`a141685`](https://github.com/LTplus-AG/ifc-lite/commit/a141685c39b2a21131d0fcb6a118dede637b64d5), [`8d1fbf1`](https://github.com/LTplus-AG/ifc-lite/commit/8d1fbf13e6a7b5182113139b401f4df8c937bae0), [`067f438`](https://github.com/LTplus-AG/ifc-lite/commit/067f43899c99d80373a11d5b61ebfa74cba43595), [`2ee738e`](https://github.com/LTplus-AG/ifc-lite/commit/2ee738e50b0d37eed044b680811520349b110cc6), [`18ca598`](https://github.com/LTplus-AG/ifc-lite/commit/18ca598650c170bee482979eddc287669f155f41), [`9b9980f`](https://github.com/LTplus-AG/ifc-lite/commit/9b9980f0718a68e95a7a435b8d82355cbd92892f), [`4a3cc54`](https://github.com/LTplus-AG/ifc-lite/commit/4a3cc54080f81d1ddd6e291661d4ae503e013f4d), [`5b10823`](https://github.com/LTplus-AG/ifc-lite/commit/5b108238fd16733b401dc080b744fc51e522ca6a), [`3dfc9d0`](https://github.com/LTplus-AG/ifc-lite/commit/3dfc9d0be7fb8c0c4fdd639afdfbd0d1252af092), [`8d1fbf1`](https://github.com/LTplus-AG/ifc-lite/commit/8d1fbf13e6a7b5182113139b401f4df8c937bae0), [`73932d9`](https://github.com/LTplus-AG/ifc-lite/commit/73932d9ef6e2798f35fdbe9234f1d4303eb5d9be), [`1933a79`](https://github.com/LTplus-AG/ifc-lite/commit/1933a79c74a9bc218d39241fdfe8eb719fb9d0d7), [`7f1c9e9`](https://github.com/LTplus-AG/ifc-lite/commit/7f1c9e9e528a6eeab0c17014253a1eaea9697b16), [`1e418d8`](https://github.com/LTplus-AG/ifc-lite/commit/1e418d89a56aec65a0b771266de9c30133fbebeb), [`fd6e711`](https://github.com/LTplus-AG/ifc-lite/commit/fd6e711848eb8a1bb73ecacbab23ab796c0cdb90)]:
+  - @ifc-lite/codegen@1.21.0
+  - @ifc-lite/geometry@9.0.0
+  - @ifc-lite/mutations@4.2.0
+  - @ifc-lite/parser@11.1.0
+  - @ifc-lite/data@7.1.0
+
 ## 6.0.0
 
 ### Major Changes

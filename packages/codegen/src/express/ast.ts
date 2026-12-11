@@ -54,9 +54,9 @@ export type SimpleTypeName = 'REAL' | 'INTEGER' | 'NUMBER' | 'BOOLEAN' | 'LOGICA
 export type AggregateKind = 'LIST' | 'SET' | 'BAG' | 'ARRAY' | 'AGGREGATE';
 
 export type TypeSpec =
-  | { k: 'simple'; name: SimpleTypeName; width?: Expr; fixed?: boolean }
+  | { k: 'simple'; name: SimpleTypeName; spelling?: string; width?: Expr; fixed?: boolean }
   | { k: 'named'; name: string }
-  | { k: 'aggregate'; kind: AggregateKind; low?: Expr; high?: Expr; optional: boolean; unique: boolean; of: TypeSpec }
+  | { k: 'aggregate'; kind: AggregateKind; spelling?: string; low?: Expr; high?: Expr; optional: boolean; unique: boolean; of: TypeSpec }
   | { k: 'enumeration'; items: string[]; extensible: boolean; basedOn?: string }
   | { k: 'select'; items: string[]; extensible: boolean; basedOn?: string }
   | { k: 'generic'; entity: boolean };
@@ -94,6 +94,7 @@ export interface InverseAttribute {
   high?: Expr;
   entity: string;
   forAttribute: string;
+  forGroup?: string;
   redeclares?: Redeclaration;
 }
 
@@ -106,6 +107,7 @@ export interface EntityDecl {
   name: string;
   abstract: boolean;
   supertypes: string[];
+  subtypeNames?: string[];
   explicit: ExplicitAttribute[];
   derived: DerivedAttribute[];
   inverse: InverseAttribute[];
@@ -114,6 +116,7 @@ export interface EntityDecl {
 }
 
 export interface TypeDecl {
+  source: string;
   name: string;
   spec: TypeSpec;
   where: WhereRule[];
@@ -142,6 +145,7 @@ export interface RuleDecl {
 }
 
 export interface ExpressRuleSchema {
+  integerConstants?: Map<string, Expr>;
   name: string;
   types: TypeDecl[];
   entities: EntityDecl[];

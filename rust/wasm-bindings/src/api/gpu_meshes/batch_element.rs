@@ -84,7 +84,7 @@ impl IfcAPI {
                 return;
             }
             let type_plan = self.get_or_build_type_geometry_plan(content, &mut setup.decoder);
-            let rep_maps = type_plan.maps_for(id, &rep_map_ids);
+            let rep_maps = type_plan.body_maps_for(id, &rep_map_ids, &mut setup.decoder);
             if rep_maps.is_empty() {
                 self.record_input_refusals(&setup.decoder, setup.router.length_unit_refused());
                 return;
@@ -134,6 +134,7 @@ impl IfcAPI {
         state.outputs.push(ElementMeshOutput {
             id,
             finishes: batch_finishes.for_sources(&mesh_styles),
+            styles: mesh_styles.iter().map(|source| source.style().unwrap_or(0)).collect(),
             meshes: produced.meshes,
             geometry_hash: produced.geometry_hash,
             geometry_aabb: produced.geometry_aabb,

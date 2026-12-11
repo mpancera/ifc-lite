@@ -5,13 +5,14 @@ import { useViewerStore } from '@/store';
 import { modelExportFilename } from '@/lib/export/download';
 import { resolveExportVisibility } from '@/store/exportVisibility';
 import { hasRetainedShapeOnlyModel } from '@/store/retainedGeometry';
+import { hasUnboundedStreamingModel } from '@/store/unboundedStreaming';
 import { roomExportPathPrefix } from '@/lib/collab/room-export-paths';
 import { buildChangesJson, activeChangesJsonMutations } from '@/components/viewer/export-changes-json';
 import { listExportModels, resolveExportModel } from '@/components/viewer/export-model-selection';
 import { omittedCaptureCount } from '@/lib/export/capture-export';
 import { operation, viewerOperation, emptySchema } from './contract';
 import { exportCheckpoint, exportMetadata } from './exports-common';
-import { exportGuard, refuseComposedLayer } from './export-native-runtime';
+import { exportGuard } from './export-native-runtime';
 import { normalizeMutationModelId } from '@/sdk/adapters/mutation-view';
 import { invalidInput, unavailable } from './refusals';
 export const ifcxExportOperations = [
@@ -28,6 +29,7 @@ export const ifcxExportOperations = [
     const current = exportGuard(c, [id], i.visible_only && !i.changes_only); current();
     const state = useViewerStore.getState(), model = state.models.get(id), view = c.model.mutationView();
     if (model?.gaussianSplat) throw invalidInput('invalid-value', 'Gaussian captures are omitted by native model exporters.');
+    if (model?.isUnboundedStreaming || hasUnboundedStreamingModel(state.models)) throw unavailable('Model export is unavailable in read-only unbounded streaming mode.');
     if (i.include_geometry && !i.changes_only && model && hasRetainedShapeOnlyModel(new Map([[model.id, model]]))) throw unavailable('Native retained geometry is incomplete or shape-only for IFCX export.');
     // A changes-only file must not fall back to the full model, nor publish an empty one, when nothing is pending.
     if (i.changes_only && !view?.getMutations().length) throw unavailable('This model has no pending changes to export.');
@@ -51,10 +53,10 @@ export const ifcxExportOperations = [
     type: 'object', properties: { target_model_id: { type: 'string', minLength: 1, maxLength: 200 } }, required: ['target_model_id'], additionalProperties: false,
   }, async (i, c) => {
     const current = exportCheckpoint(c, [i.target_model_id]); current();
-    refuseComposedLayer(i.target_model_id);
     const state = useViewerStore.getState();
     const model = resolveExportModel(state.models, i.target_model_id, state.ifcDataStore, state.geometryResult);
     if (!model || ('gaussianSplat' in model && model.gaussianSplat)) throw invalidInput('unknown-target', 'Unknown native Export dialog model ID.');
+    if (('isUnboundedStreaming' in model && model.isUnboundedStreaming) || hasUnboundedStreamingModel(state.models)) throw unavailable('Model export is unavailable in read-only unbounded streaming mode.');
     const mutations = activeChangesJsonMutations(i.target_model_id, state.getMutationView(i.target_model_id)?.getMutations() ?? [], useViewerStore);
     const file = buildChangesJson(i.target_model_id, model.name, mutations);
     current();

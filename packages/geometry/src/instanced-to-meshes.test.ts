@@ -34,6 +34,7 @@ function shard(overrides: Partial<DecodedInstancedShard> = {}): DecodedInstanced
       color: [1, 0, 0, 1],
       transform: mat4(IDENTITY, [10, 20, 30]),
     }],
+    carriesItemIds: false,
     ...overrides,
   };
 }

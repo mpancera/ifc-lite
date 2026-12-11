@@ -6,41 +6,46 @@ import { ColorPaletteMount } from './ColorPaletteMount';
 import { SmartPropertyRulesMount } from './SmartPropertyRulesMount';
 import { ScreenflowStage } from '@/components/screenflow/ScreenflowStage';
 import { PersistentToolHosts } from './PersistentToolHosts';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle } from 'react-resizable-panels';
 import type { PanelImperativeHandle } from 'react-resizable-panels';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useTranslation } from '@/i18n';
 import { styleInterpolatedValues } from '@/i18n/richInterpolate';
-import { MobileSearchInline } from './MobileSearchInline';
 import { RibbonToolbar } from './ribbon/RibbonToolbar';
-import { HierarchyPanel } from './HierarchyPanel';
+import { HierarchyPanelHost } from './HierarchyPanelHost';
 import { StatusBar } from './StatusBar';
 import { FlavorDialogHost } from '@/components/extensions/FlavorDialogHost';
-import { AgentBridgeHost } from '@/components/agent-bridge/AgentBridgeHost';
+import { lazyChunk } from '@/lib/lazy-chunk';
 import { ViewportContainer } from './ViewportContainer';
-import { ModelToolRail } from './model/ModelToolRail';
+import {
+  AnonymizedExportDialogHost,
+  EntityContextMenuHost,
+  ModelToolRailHost,
+  SearchModalHost,
+  TourHostLazy,
+} from './ViewerLayoutLazyHosts';
 import { ModelWorkspaceSplit } from './model/ModelWorkspaceSplit';
-import { KeyboardShortcutsDialog, useKeyboardShortcutsDialog } from './KeyboardShortcutsDialog';
-import { SettingsDialogHost } from './settings/SettingsDialog';
+import { useKeyboardShortcutsDialog } from './useKeyboardShortcutsDialog';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
+import { SettingsDialogHost } from './settings/SettingsDialogHost';
 import { ConfirmDialogHost } from '@/components/ui/confirm-dialog';
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
 import { ShellStoreEffects } from './ShellStoreEffects';
 import { useActionLogger } from '@/hooks/useActionLogger';
 import { usePrivacyDisclosure } from '@/hooks/usePrivacyDisclosure';
 import { isSafeMode } from '@/lib/safe-mode';
-import { MobileShell } from './MobileShell';
 import { ShieldAlert } from 'lucide-react';
-import { ExtensionDockHost } from '@/components/extensions/ExtensionDockHost';
-import { ExtensionKeyboardBindings } from '@/components/extensions/ExtensionKeyboardBindings';
+import {
+  DeferredExtensionDockHost,
+  DeferredExtensionKeyboardBindings,
+} from '@/components/extensions/DeferredExtensionSlots';
 import { useModelUrlAutoload } from '@/hooks/useModelUrlAutoload';
 import { useProcessedModelAutoload } from '@/hooks/useProcessedModelAutoload';
 import { useArtifactDeepLink } from '@/hooks/useArtifactDeepLink';
 import { useViewerStore } from '@/store';
-import { joinRoomFromPageUrl } from '@/lib/collab/deep-link-join';
 import { toast } from '@/components/ui/toast';
-import { EntityContextMenu } from './EntityContextMenu';
-import { AnonymizedExportDialog } from './anonymized-export/AnonymizedExportDialog';
 import { useDuplicateShortcut } from './useDuplicateShortcut';
 import { HoverTooltip } from './HoverTooltip';
 import { BottomStrip } from './BottomStrip';
@@ -48,18 +53,20 @@ import { loadBottomStripOrientation, persistBottomStripOrientation } from '@/lib
 import { useModelHierarchyWidth } from './model/useModelHierarchyWidth';
 import { LEFT_PANEL_DEFAULT_SIZE } from '@/store/layoutReset';
 
+const KeyboardShortcutsDialog = lazyChunk(() => import('./KeyboardShortcutsDialog').then(m => ({ default: m.KeyboardShortcutsDialog })));
+const AgentBridgeHost = lazyChunk(() => import('@/components/agent-bridge/AgentBridgeHost').then(m => ({ default: m.AgentBridgeHost })));
+const MobileShell = lazyChunk(() => import('./MobileShell').then(m => ({ default: m.MobileShell })));
+const MobileSearchInline = lazyChunk(() => import('./MobileSearchInline').then(m => ({ default: m.MobileSearchInline })));
+
 /** Hierarchy's minimum width, % of the main row. */
 const LEFT_PANEL_MIN_SIZE = 10;
 import { ActivityTrayDialog } from './activity/ActivityTray';
 import { CommandPaletteHost as CommandPalette } from './CommandPaletteHost';
-import { SearchModal } from './SearchModal';
 import { FlowStartupPrompt } from './flow/FlowStartupPrompt';
-import { TourHost } from '@/components/tours/TourHost';
 import { SidebarDock } from './sidebar/SidebarDock';
 import { useEmptyStartFold, useIsEmptyStart } from './welcome/useEmptyStartFold';
 import { WorkspaceMigrationNotice } from './WorkspaceMigrationNotice';
-import { FloatingPanelHost } from './dock/FloatingPanelHost';
-import { PanelWindowHost } from './dock/PanelWindowHost';
+import { FloatingPanelHostLazy, PanelWindowHostLazy } from './dock/DockLazyHosts';
 import {
   getAnalysisExtensionById,
   getAnalysisExtensionsSnapshot,
@@ -99,12 +106,15 @@ export function ViewerLayout() {
   useEffect(() => {
     if (collabJoinDoneRef.current) return;
     collabJoinDoneRef.current = true;
-    try {
-      joinRoomFromPageUrl(window.location.search, useViewerStore.getState);
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error('[collab] deep-link join failed:', err);
-    }
+    const search = window.location.search;
+    if (!new URLSearchParams(search).has('room')) return;
+    void import('@/lib/collab/deep-link-join')
+      .then(({ joinRoomFromPageUrl }) => {
+        joinRoomFromPageUrl(search, useViewerStore.getState);
+      })
+      .catch((err) => {
+        console.error('[collab] deep-link join failed:', err);
+      });
   }, []);
 
   // Surface a room whose geometry never arrived. The joiner sets this on the
@@ -227,7 +237,7 @@ export function ViewerLayout() {
       <ColorPaletteMount />
       <SmartPropertyRulesMount />
       <div className="flex flex-col h-screen h-[100dvh] w-screen overflow-hidden bg-background text-foreground">
-        <ExtensionKeyboardBindings />
+        <DeferredExtensionKeyboardBindings />
         <ShellStoreEffects />
         {safeMode && (
           <div className="flex items-center gap-2 border-b border-warn-border bg-warn-surface px-3 py-1 text-2xs text-warn">
@@ -239,28 +249,37 @@ export function ViewerLayout() {
             </span>
           </div>
         )}
-        <KeyboardShortcutsDialog open={shortcutsDialog.open} onClose={shortcutsDialog.close} initialTab={shortcutsDialog.tab} />
+        {shortcutsDialog.requested && <ChunkErrorBoundary label="Viewer help" renderFallback={fallback => (
+          <Dialog open={shortcutsDialog.open} onOpenChange={open => { if (!open) shortcutsDialog.close(); }}>
+            <DialogContent aria-describedby={undefined}>
+              <DialogTitle>{t('keyboardShortcuts.header.title')}</DialogTitle>
+              {fallback}
+            </DialogContent>
+          </Dialog>
+        )}>
+          <Suspense fallback={null}><KeyboardShortcutsDialog open={shortcutsDialog.open} onClose={shortcutsDialog.close} initialTab={shortcutsDialog.tab} /></Suspense>
+        </ChunkErrorBoundary>}
         <SettingsDialogHost />
         <FlavorDialogHost />
-        <AgentBridgeHost />
+        <Suspense fallback={null}><AgentBridgeHost /></Suspense>
         <ConfirmDialogHost />
-        <EntityContextMenu />
+        <EntityContextMenuHost />
         <HoverTooltip />
         <CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen}
           surfaceContext={{ openActivity: () => setActivityOpen(true) }} />
         <ActivityTrayDialog open={activityOpen} onOpenChange={setActivityOpen} announce={false} />
-        <SearchModal />
-        <TourHost />
+        <SearchModalHost />
+        <TourHostLazy />
         <ScreenflowStage />
         <FlowStartupPrompt />
         {/* Trigger-less: this instance exists so the entity context menu's
             "Export anonymized…" (which only sets `anonymizedExportRequested`,
             no trigger of its own) has a mounted dialog regardless of whether the export toolbar
             dropdown is open. Same persistent host pattern as `FlavorDialogHost`; `toolbar/export-commands.ts` owns the `trigger` one. */}
-        <AnonymizedExportDialog surface="context_menu" />
+        <AnonymizedExportDialogHost />
         {/* The compact mobile controls (below or beside the viewport) and the desktop ribbon share command homes. */}
         {isMobile
-          ? <MobileSearchInline />
+          ? <Suspense fallback={null}><MobileSearchInline /></Suspense>
           : <RibbonToolbar onShowShortcuts={shortcutsDialog.toggle} />}
         <WorkspaceMigrationNotice />
 
@@ -288,11 +307,11 @@ export function ViewerLayout() {
                   >
                     <div className="shell-dock-left h-full w-full overflow-hidden panel-container flex flex-col">
                       <div className="flex-1 min-h-0 overflow-hidden">
-                        <HierarchyPanel />
+                        <HierarchyPanelHost />
                       </div>
                       {/* Extension dock.left — collapses when no extension
                           contributes. Sits beneath the hierarchy panel. */}
-                      <ExtensionDockHost slot="dock.left" className="max-h-[40%] border-t" />
+                      <DeferredExtensionDockHost slot="dock.left" className="max-h-[40%] border-t" />
                     </div>
                   </Panel>
 
@@ -306,7 +325,7 @@ export function ViewerLayout() {
                         with it) or over the hierarchy / sidebar (#1245). */}
                     <div data-floating-snap-bounds className="h-full w-full overflow-hidden relative flex">
                       {/* Model workspace (#6232): its tool rail, then the Plan ‖ 3D split. */}
-                      <ModelToolRail />
+                      <ModelToolRailHost />
                       <ModelWorkspaceSplit>
                       {sideBySideDrawing ? (
                         // Side-by-side 2D/3D preset (#5515): the drawing docks
@@ -356,18 +375,18 @@ export function ViewerLayout() {
             />
 
             {/* Floating / docked workspace-panel windows (#1201) */}
-            <FloatingPanelHost />
+            <FloatingPanelHostLazy />
           </div>
         )}
 
         {/* Main Content Area - Mobile Layout: the viewport with the commands and panels placed by the form factor (#9718). */}
-        {isMobile && <MobileShell analysisExtension={activeAnalysisExtension ?? null} />}
+        {isMobile && <Suspense fallback={null}><MobileShell analysisExtension={activeAnalysisExtension ?? null} /></Suspense>}
 
         {/* Extension dock.bottom slot — collapses to nothing when no
             extension contributes here. */}
         {!isMobile && (
           <div className="max-h-[40vh]">
-            <ExtensionDockHost slot="dock.bottom" />
+            <DeferredExtensionDockHost slot="dock.bottom" />
           </div>
         )}
 
@@ -376,7 +395,7 @@ export function ViewerLayout() {
 
         {/* Panels popped out into OS / PiP windows (#1208) — portalled into the
             child documents; live-synced via the shared store. */}
-        <PanelWindowHost />
+        <PanelWindowHostLazy />
       </div>
     </PersistentToolHosts></TooltipProvider>
   );

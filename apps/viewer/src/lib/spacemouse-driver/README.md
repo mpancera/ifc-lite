@@ -37,11 +37,11 @@ the repository. Read the [licensing section](#licensing-and-attribution) before 
 Implement `DriverCamera` as a thin adapter over your camera, then connect:
 
 ```ts
-import type { DriverCamera } from '@/lib/spacemouse-driver';
+import type { DriverCamera } from '@/lib/spacemouse-driver/types';
 
 // Loaded lazily, after the user turns the setting on: without it nothing from the 3Dconnexion SDK is fetched or run.
 async function enableDriver(viewer: Viewer, canvas: HTMLCanvasElement) {
-  const { SpaceMouseDriver } = await import('@/lib/spacemouse-driver');
+  const { SpaceMouseDriver } = await import('@/lib/spacemouse-driver/driver');
 
   const cam = () => viewer.renderer.getCamera();
   const v = (p: { x: number; y: number; z: number }): [number, number, number] => [p.x, p.y, p.z];
@@ -121,7 +121,7 @@ library's 16-element column-major camera-to-world matrix. Value formats follow t
 
 ## Tested
 
-- **Unit tests** (31 tests, `node:test`, run with the viewer's tests): the pose/matrix maths, every navigation-model callback against a mock
+- **Unit tests** (`node:test`, in `math.test.ts`, `model.test.ts` and `driver.test.ts`, run with the viewer's tests): the pose/matrix maths, every navigation-model callback against a mock
   camera, and the whole connect / timeout / late-connect / refusal / disconnect / lazy-load flow against a fake SDK. No hardware needed.
 - **Real device:** macOS, Chrome, one SpaceMouse Compact, with the 3DxWare driver running. Not tested on Windows, Linux,
   other browsers or other 3Dconnexion devices.

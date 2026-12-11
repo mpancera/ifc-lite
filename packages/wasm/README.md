@@ -37,8 +37,12 @@ const buffer = await fetch('model.ifc').then(r => r.arrayBuffer());
 const content = new TextDecoder().decode(buffer);
 
 // Fast entity scan — returns an array of entity references
-const refs = api.scanEntitiesFast(content);
+const refs = api.scanEntitiesFast(content); // or scanEntitiesFastBytes(new Uint8Array(buffer))
 console.log(`Entities: ${refs.length}`);
+// The array also says what the scan skipped: records whose express id does
+// not fit u32, and (0 or 1) whether any record was dropped for having no
+// closing `;`. The scanner can continue past a dropped record.
+console.log(refs.oversizedIdCount, refs.malformedRecordCount);
 
 api.free();                           // free the API instance
 ```
@@ -182,18 +186,22 @@ All classes implement `free()` and `[Symbol.dispose]()` — call `free()` (or us
 
 ### Compact GPU records
 
-`MeshCollection.encodeCompact(cellSize)` writes every eligible mesh of a batch as quantized vertex
-records a renderer can upload without reading a vertex, and returns them as a `CompactBatch`. Call it
-before reading the meshes: an encoded mesh's `positions`, `normals` and `indices` come back empty.
+`MeshCollection.encodeCompact(cellSize, format)` writes every eligible mesh of a batch as quantized
+vertex records a renderer can upload without reading a vertex, and returns them as a `CompactBatch`.
+Call it before reading the meshes: an encoded mesh's `positions`, `normals` and `indices` come back
+empty. `format` must be the record format your reader understands, currently `2`. Any other value,
+including leaving it out, encodes nothing and leaves the meshes as they are, so an older reader never
+gets records it would misread.
 
 ```ts
 import type { MeshCollection } from '@ifc-lite/wasm';
 
 function encodeBatch(collection: MeshCollection) {
-  const batch = collection.encodeCompact(32); // cell size in metres, 2^-9 to 32
+  const batch = collection.encodeCompact(32, 2); // cell size in metres, 2^-9 to 32
   try {
     // Each getter copies its column out of wasm memory.
-    // table: 6 u32 per mesh: mesh index, vertex start, vertex count, index start, index count, level
+    // table: 7 u32 per mesh: mesh index, vertex start, vertex count, index start, index count, level,
+    // source vertex count (before welding)
     const { records, indices, table, windows, bounds, cells } = batch;
     return { records, indices, table, windows, bounds, cells };
   } finally {
@@ -204,16 +212,17 @@ function encodeBatch(collection: MeshCollection) {
 
 - `records`: 12 bytes per vertex: u16 x, y, z offsets, a u16 oct-encoded normal and the u32 entity
   lane (express id in the low 24 bits). A position is `(window + offset) * 2^-level` metres in the
-  collection's frame (Y-up, relative to its RTC offset, like `origin + position`), at most half a step from its source on each axis: 0.49 mm at level 10, the
-  default; level 9 for meshes wider than a level-10 window, levels 11 to 14 for meshes level 10
-  would collapse.
+  collection's frame (Y-up, relative to its RTC offset, like `origin + position`), at most half a step from its source on each axis.
+  This encoder writes level 10 only (0.49 mm), the lattice a renderer's quantized batches use; rows of
+  older encoders can carry level 9 or 11 to 14.
 - Vertices that share a lattice node are welded, so `indices` (mesh-local u16) address fewer
   vertices than the source mesh; the stored normal is only a side witness for renderers that derive
   face normals per fragment.
 - `windows`, `bounds` (f64 box in the same frame) and `cells` hold three, six and three values per
   mesh. A window is named by its level and cell together, so group meshes by (level, cell).
-- A mesh the encoder cannot take (textured, non-finite, an express id past 24 bits, wider than the
-  coarsest window, more than 65,535 welded vertices, no per-vertex normals) is left untouched and
+- A mesh the encoder cannot take (textured, non-finite, an express id past 24 bits, wider than its
+  level-10 window, collapsed or crumpled by the 1 mm lattice, more than 65,535 welded vertices, no
+  per-vertex normals) is left untouched and
   counted in `refusals`; read it through its getters as before. A cell size outside the range
   encodes nothing.
 
@@ -476,6 +485,10 @@ The real IFC parity runner (`node scripts/diff-real-fixture-parity.mjs`) reports
 Build the separate `pkg-retained` bundle with `BUILD_RETAINED=1 bash scripts/build-wasm.sh`
 and stage the SMLib transport at `/smlib/`. Its `IfcAPI.retainedModel(bytes, ids?)`
 returns a `Promise<RetainedModelRun>`. The default `pkg` does not expose this method.
+The published package ships only this bundle's types. `loadRetainedEngine()`
+from `@ifc-lite/wasm/retained` imports and initializes a deployed copy on first
+call (options `moduleUrl`, default the sibling `pkg-retained/ifc-lite.js`, and
+`wasm`); importing that subpath fetches nothing.
 
 The run buffers results until completion. Call `run.next()` until it returns
 `undefined`, then `run.free()`. Results follow the canonical processor's file

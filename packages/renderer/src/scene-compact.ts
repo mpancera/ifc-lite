@@ -3,29 +3,15 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 /**
- * The Scene's compact geometry: which queued meshes may draw from compact
- * pages (`compact-store.ts`), their upload, and the way back.
- *
- * A compact mesh draws from its records only where that is exactly what the
- * bucket path would have drawn:
- *
- * - its records carry the id and colour salt the scene draws it with (a host
- *   that re-homes ids or recolours a mesh after the worker encoded it gets the
- *   bucket path for that mesh);
- * - its model has no placement and its `origin` is the one it was adopted with (records cannot move);
- * - the scene keeps CPU geometry and has the quantized pipelines that draw 12-byte records;
- * - it is one entity with one colour and no texture.
- *
- * Any other compact mesh is decoded (`@ifc-lite/geometry` compact-shell.ts) and
+ * The Scene's compact geometry: which queued meshes may draw from compact pages (`compact-store.ts`), their
+ * upload, and the way back. Any other compact mesh is decoded (`@ifc-lite/geometry` compact-shell.ts) and
  * handed back to the caller as an ordinary f32 mesh.
  *
- * Pages are outside the Scene's buckets, so nothing that edits, moves, removes,
- * recolours or evicts bucket geometry can reach them. `demote` is the way
- * back, per mesh: it decodes the paged meshes an operation is about (an
- * entity's, a model's, or all of them), retires them from their pages and
- * appends them through the bucket path; every other mesh stays on its page.
- * The Scene calls it before any such operation. `drop` retires an entity's
- * meshes without moving them, for a removal.
+ * Pages are outside the Scene's buckets, so nothing that edits, moves, removes, recolours or evicts bucket
+ * geometry can reach them. `demote` is the way back, per mesh: it decodes the paged meshes an operation is
+ * about (an entity's, a model's, or all of them), retires them from their pages and appends them through the
+ * bucket path; every other mesh stays on its page. The Scene calls it before any such operation. `drop`
+ * retires an entity's meshes without moving them, for a removal.
  */
 
 import type { MeshData } from '@ifc-lite/geometry';
@@ -34,10 +20,13 @@ import { CompactGeometryStore, type CompactStoreStats } from './compact-store.js
 import type { RenderPipeline } from './pipeline.js';
 import type { CompactPageDeps } from './compact-page-deps.js';
 import type { BatchedMesh } from './types.js';
+import { chosenMembers, forgetRegistrations, normalize, pageMode, pageRefusal, type CompactDecodeReason, type CompactSelection, type PageMode, type SceneCompactHost, type Selection } from './scene-compact-host.js';
+import { settlePages, type PageLodBuild } from './compact-lod.js';
+import { forgetGroups } from './compact-groups.js';
+import { pageFrame } from './compact-frames.js';
+import type { CompactSnapshotSource } from './scene-snapshot-compact-pages.js';
 
-import { normalize, recordedLane, unmoved, type CompactSelection, type SceneCompactHost, type Selection } from './scene-compact-host.js';
-
-export type { CompactSelection, SceneCompactHost } from './scene-compact-host.js';
+export type { CompactDecodeReason, CompactSceneStats, CompactSelection, SceneCompactHost } from './scene-compact-host.js';
 
 export class SceneCompact {
   private readonly store: CompactGeometryStore;
@@ -52,21 +41,32 @@ export class SceneCompact {
   private demotionPages = new Set<BatchedMesh>();
   /** Paged meshes the bucket path refused: a frame's split request no longer asks for them. */
   private refused = new WeakSet<MeshData>();
-  /** Pages were rebuilt outside a stream (after a device loss): trim them at the drain that uploads them. */
-  private trimAfterDrain = false;
+  /** The pages' LOD build under way (compact-lod.ts), a slice per `drain`; null when none. */
+  private lod: PageLodBuild | null = null;
+  private retired: Set<MeshData> | 'all' | null = null; // retired since the last build ('all': one was dropped): a drain builds their pages again
+  /** Pages fill outside a stream (a device loss, a queue that outlived its stream): trimmed at the drain that uploads them ('restore': as judged before, `requeuePages`). */
+  private trimAfterDrain: false | 'judge' | 'restore' = false;
+  private editPieces = new WeakSet<MeshData>();
+  private arrivals = new Set<string>();
+
+  /** Record the actual destination of a retained stream write before the scene registers its key. */
+  noteBucketWrite(mesh: MeshData, baseKey: string): void {
+    if (this.scene.streamedBucketKeys.size === 0) this.arrivals.clear();
+    if (!this.editPieces.has(mesh)) this.arrivals.add(baseKey);
+  }
+  /** Meshes handed to the bucket path decoded since the last `clear`, by reason (`take` and `drain`; edits that demote are not counted). */
+  decodes: Partial<Record<CompactDecodeReason, number>> = {};
 
   constructor(private readonly scene: SceneCompactHost, private readonly deps: CompactPageDeps) {
     this.store = new CompactGeometryStore(deps);
   }
 
-  private eligible(mesh: MeshData): boolean {
-    const ref = mesh.compact;
-    return ref !== undefined
-      && mesh.expressId >= 0 && mesh.expressId <= 0x00ffffff
-      && !mesh.entityIds && !mesh.uvs && !mesh.texture && !mesh.textureRef
-      && !this.scene.modelTranslations.isPlaced(mesh.modelIndex ?? 0)
-      && unmoved(mesh, ref)
-      && recordedLane(ref) === this.deps.laneOf(mesh);
+  /** Whether `mesh` may go to a page under `mode`; counts the reason when it may not. */
+  private pageable(mesh: MeshData, mode: PageMode): boolean {
+    const reason = mode === 'pages' || mode === 'wait' ? pageRefusal(this.scene, (m) => this.deps.laneOf(m), mesh) : mode;
+    if (reason === null) return true;
+    this.decodes[reason] = (this.decodes[reason] ?? 0) + 1;
+    return false;
   }
 
   /**
@@ -76,12 +76,10 @@ export class SceneCompact {
    */
   take(meshes: MeshData[]): MeshData[] {
     if (!meshes.some((mesh) => mesh.compact)) return meshes;
-    const scene = this.scene;
-    // A scene that keeps no CPU geometry (ephemeral streaming, released) has no bucket path to fall back to.
-    const pages = scene.quantizedBatchesEnabled && !scene.ephemeralStreamingMode && !scene.geometryReleased;
+    const mode = pageMode(this.scene);
     const rest: MeshData[] = [];
     for (const mesh of meshes) {
-      if (pages && this.eligible(mesh)) { this.queue.push(mesh); continue; }
+      if (mesh.compact && this.pageable(mesh, mode)) { this.queue.push(mesh); this.took = true; if (this.trimAfterDrain === 'restore') this.trimAfterDrain = 'judge'; continue; } // a new mesh needs its judgment
       materializeCompactMesh(mesh);
       rest.push(mesh);
     }
@@ -89,13 +87,10 @@ export class SceneCompact {
   }
 
   /** Work for the next `drain`: queued meshes, or a demotion asked for mid-frame. */
-  get hasQueued(): boolean { return this.queue.length > 0 || this.demotionPages.size > 0; }
+  get hasQueued(): boolean { return this.queue.length > 0 || this.demotionPages.size > 0 || this.lod !== null || this.retired !== null || !!this.trimAfterDrain; }
 
-  /**
-   * Move `page`'s meshes to buckets at the next `drain`. For a need found while a frame is being drawn
-   * (a page that would have to be split into sub-batches), when the batch list must not change under the
-   * draw loop. Only that page's meshes move.
-   */
+  /** Move `page`'s meshes (only those) to buckets at the next `drain`: a need found while a frame is drawn
+   *  (a page that would have to be split into sub-batches), when the batch list must not change under it. */
   requestDemotion(page: BatchedMesh): void {
     // A page whose remaining meshes the bucket path refused is drawn whole from now on: nothing to ask for.
     const meshes = this.store.meshesOn(page);
@@ -103,11 +98,23 @@ export class SceneCompact {
     for (const mesh of meshes) if (!this.refused.has(mesh)) { this.demotionPages.add(page); return; }
   }
 
-  /** Queued meshes, or pages whose buffers still carry growth slack: the stream has not settled. */
-  get unsettled(): boolean { return this.queue.length > 0 || this.store.untrimmed; }
+  get unsettled(): boolean { return this.queue.length > 0 || this.store.untrimmed; } // queued meshes, or pages with growth slack
+  /** Nothing queued, owed a judgment or asked to demote: a finished scene's buckets will not change for the pages (scene-snapshot-lifecycle.ts). */
+  get settled(): boolean { return this.queue.length === 0 && this.demotionPages.size === 0 && !this.trimAfterDrain; }
+
+  /** A reopen's compact meshes, as the load that wrote them left them: its settle already moved the groups that belong in buckets,
+   *  so they are queued with those verdicts kept (`restore`). False, queuing none, when a page would not draw one (the reopen streams instead). */
+  restore(meshes: readonly MeshData[]): boolean {
+    const mode = pageMode(this.scene);
+    if ((mode !== 'pages' && mode !== 'wait') || meshes.some((mesh) => pageRefusal(this.scene, (m) => this.deps.laneOf(m), mesh) !== null)) return false;
+    for (const mesh of meshes) this.queue.push(mesh); // not spread: a large model exceeds the argument limit
+    this.trimAfterDrain = 'restore'; this.took = true;
+    return true;
+  }
   get stats(): CompactStoreStats { return this.store.stats; }
-  /** Meshes currently drawn from pages. */
-  get meshCount(): number { return this.members.size; }
+  get size(): number { return this.store.size; }
+  snapshotSource(): CompactSnapshotSource | null { return this.store.size === 0 ? null : { pages: this.store.pageList(), slotOf: (m) => this.store.slotOf(m) }; }
+  get meshCount(): number { return this.members.size; } get paged(): Iterable<MeshData> { return this.members.keys(); } took = false;
 
   /**
    * `flat` followed by the pages. The list is reused while it still says that:
@@ -125,11 +132,13 @@ export class SceneCompact {
     return list;
   }
 
-  /** Upload the queued meshes (or run a requested demotion). Returns whether anything changed. */
-  drain(device: GPUDevice, pipeline: RenderPipeline): boolean {
+  /** Upload the queued meshes (or run a requested demotion, or a slice of the pages' LOD build). Returns whether anything changed. */
+  drain(device: GPUDevice, pipeline: RenderPipeline, budgetMs = 8): boolean {
     this.gpu = { device, pipeline };
+    if (this.retired && !this.store.untrimmed && this.queue.length === 0 && !this.streaming) this.trim(device, this.retired); // not before the stream's own trim
+    let demoted = this.lod !== null; // a slice of the LOD build (compact-lod.ts), half the budget: uploads get the rest
+    if (this.lod?.step(budgetMs / 2)) { const { written } = this.lod; this.lod = null; if (written.length > 0) this.retired = this.retired === 'all' ? 'all' : new Set([...(this.retired ?? []), ...written]); }
     // A time-sliced finalize owns the batch list until it swaps: the demotion waits for it.
-    let demoted = false;
     if (this.demotionPages.size > 0 && !this.scene.finalizeInProgress) {
       const pages = this.demotionPages;
       this.demotionPages = new Set();
@@ -138,31 +147,37 @@ export class SceneCompact {
       for (const page of pages) {
         for (const source of this.store.meshesOn(page) ?? []) if (!this.refused.has(source)) chosen.push([source, this.members.get(source)!]);
       }
-      demoted = this.demoteChosen(chosen, false);
+      demoted = this.demoteChosen(chosen, false) || demoted;
     }
-    if (this.queue.length === 0) return demoted;
+    if (this.queue.length === 0 && !this.trimAfterDrain) return demoted; // an owed trim whose meshes left the queue (a removal, a throw below) is paid here
+    const mode = pageMode(this.scene);
+    // Until the probe settles nothing is uploaded or judged: a decode now would be for good (an owed trim of no page decodes nothing).
+    if (mode === 'wait' && (this.queue.length > 0 || this.store.size > 0)) return demoted;
     // A queued mesh may have changed since `take`: its geometry written, or its id, colour, origin or
     // model placement set. Judged again here, it goes to the bucket queue when a page no longer draws it.
-    const queue: MeshData[] = [];
-    const scene = this.scene;
-    const pages = scene.quantizedBatchesEnabled && !scene.ephemeralStreamingMode && !scene.geometryReleased;
-    const decoded: MeshData[] = [];
-    for (const mesh of this.queue) {
-      if (pages && this.eligible(mesh)) { queue.push(mesh); continue; }
-      decoded.push(mesh);
-    }
+    const counted = { ...this.decodes }; // a part-way failure requeues every mesh: its decodes are counted again at the next drain
+    const queue: MeshData[] = [], decoded: MeshData[] = [];
+    for (const mesh of this.queue) (this.pageable(mesh, mode) ? queue : decoded).push(mesh);
     this.queue = [];
-    if (queue.length === 0) { this.toBuckets(decoded); return true; }
+    if (queue.length === 0) {
+      this.toBuckets(decoded); // first: a throw keeps the trim owed
+      const owed = this.trimAfterDrain; this.trimAfterDrain = false; // nothing paged: paid as an upload's drain pays it (a later stream's are its own)
+      const trims = owed && (this.store.untrimmed || (owed === 'judge' && this.store.size > 0 && mode === 'pages')); // f32 writes since a settle may move a group
+      if (trims) this.trim(device, owed === 'restore' ? 'all' : undefined);
+      return decoded.length > 0 || trims || demoted;
+    }
+    this.lod = null; // appended pages drop their parts; the next settle builds every page's again
     try {
       this.store.append(queue, device, pipeline, (mesh, ref) => {
         const c = ref.payload.cells, r = ref.row * 3;
         const key = `compact~${c[r]},${c[r + 1]},${c[r + 2]}~${this.scene.colorKey(mesh.color, mesh.material)}`;
         return mesh.modelIndex ? `model${mesh.modelIndex}~${key}` : key;
-      }, () => this.scene.nextBatchId++);
+      }, () => this.scene.nextBatchId++, (mesh, window, step) => pageFrame(this.scene.sharedFrameOrigins, mesh, window, step));
     } catch (error) {
       // The upload died part-way (a device lost inside a GPU call): some pages hold some of these meshes.
       // Queue them all again and drop every page, so the next drain rebuilds from a known state.
-      this.queue = queue;
+      this.queue = queue.concat(decoded); // judged again at the next drain
+      this.decodes = counted; // so this drain's decodes are not counted twice
       this.requeuePages(true);
       throw error;
     }
@@ -173,52 +188,50 @@ export class SceneCompact {
       if (pieces) pieces.push(source); else this.byId.set(source.expressId, [source]);
     }
     this.scene.triangleCounts.uploaded(queue);
-    if (this.trimAfterDrain) {
-      this.trimAfterDrain = false;
-      this.store.trim(device);
-    }
     this.scene.bumpPickGeometryRevision();
     // After the pages: a throw here (a bucket's GPU build) leaves these in their buckets, pending, and the pages drawn.
+    // Before the trim: its shared-bucket check (compact-lod.ts) must find them.
     this.toBuckets(decoded);
+    const owed = this.trimAfterDrain; if (owed) { this.trimAfterDrain = false; this.trim(device, owed === 'restore' ? 'all' : undefined); }
     return true;
   }
+  /** The models drawn from pages, or queued for them (a requeue after a device loss): they keep the frame their pages draw in (compact-frames.ts). */
+  *pagedModels(): IterableIterator<number | undefined> { for (const page of this.store.batches) yield page.modelIndices?.[0]; for (const mesh of this.queue) yield mesh.modelIndex; }
 
   /**
    * The frame a highlight copy of a paged mesh is built in, so it lands on the page's own vertices:
-   * the store origin, snapped to the 2^-10 lattice only where the page is (a finer or coarser row keeps
+   * its page's origin, snapped to the 2^-10 lattice only where the page is (a finer or coarser row keeps
    * its decoded positions, which are exact in f32 against that origin). Undefined for any other mesh.
    */
   frameOf(mesh: MeshData): { sharedOrigin: readonly [number, number, number] | null; quantized: boolean } | undefined {
     if (!mesh.compact) return undefined;
-    return { sharedOrigin: this.store.origin, quantized: compactRow(mesh.compact).level === 10 };
+    const source = this.byId.get(mesh.expressId)?.find((paged) => paged.compact === mesh.compact); // `mesh` may be its placed copy
+    return { sharedOrigin: (source && this.store.slotOf(source)?.page.batch.origin) ?? this.store.origin, quantized: compactRow(mesh.compact).level === 10 };
   }
 
-  /** Stream end: upload what is queued and trim the pages to size. */
+  /** Stream end: upload what is queued and trim the pages to size (after the upload, when the queue waits for a pipeline probe). */
   settle(device: GPUDevice, pipeline: RenderPipeline): void {
     this.drain(device, pipeline);
-    if (this.store.untrimmed) this.store.trim(device);
+    if (this.queue.length > 0) this.trimAfterDrain = this.trimAfterDrain === 'restore' && this.scene.streamedBucketKeys.size === 0 && this.scene.meshQueue.length === 0 ? 'restore' : 'judge'; // f32 writes need a judgment
+    else if (this.store.untrimmed) this.trim(device);
+    // A stream that grew no page may have written f32 meshes into a page's bucket.
+    else if (this.members.size > 0 && (this.scene.streamedBucketKeys.size > 0 || this.scene.meshQueue.length > 0)) this.trim(device, undefined, true);
   }
 
-  /** Take the page-time registrations of these members out of the Scene's mesh map (they are registered again later). */
-  private forget(kept: ReadonlySet<MeshData>): void {
-    const ids = new Set([...kept].map((mesh) => mesh.expressId));
-    for (const id of ids) {
-      const pieces = this.scene.meshDataMap.get(id);
-      if (!pieces) continue;
-      const rest = pieces.filter((piece) => !kept.has(piece));
-      if (rest.length === 0) this.scene.meshDataMap.delete(id);
-      else if (rest.length !== pieces.length) this.scene.meshDataMap.set(id, rest);
-    }
+  /** Trim the pages and take their buckets' decisions (compact-lod.ts): exact groups move to buckets, decoded, now; the LOD build runs in drains. */
+  private trim(device: GPUDevice, retired?: ReadonlySet<MeshData> | 'all', judgeOnly = false): void {
+    if (!judgeOnly) this.store.trim(device);
+    const build = settlePages(this.store, this.scene, device, this.deps, (meshes, reason) => {
+      const paged = this.members.size; // counted by what left the pages (a refused mesh stays); a failed build loses none either
+      try { this.demoteChosen(meshes.map((source) => [source, this.members.get(source)!]), false); } catch (error) { console.warn(`[compactGeom] moving ${reason} groups to buckets`, error); }
+      // A stream with only f32 arrivals can change an existing group's verdict even if every move was refused.
+      if (judgeOnly && this.scene.lodBuildsEnabled && meshes.some(mesh => this.members.has(mesh))) this.retired = 'all';
+      if (paged > this.members.size) this.decodes[reason] = (this.decodes[reason] ?? 0) + paged - this.members.size;
+    }, retired, judgeOnly ? { arrivals: this.arrivals, edits: this.editPieces } : undefined);
+    if (!judgeOnly) { this.lod = build; this.retired = null; } // this build covers them (and the meshes its own moves retired)
   }
 
-  /** The members `selection` names, as [source, kept] pairs. */
-  private chosen(selection: Selection): Array<[MeshData, MeshData]> {
-    if (selection === undefined) return [...this.members];
-    if ('modelIndex' in selection) return [...this.members].filter(([source]) => (source.modelIndex ?? 0) === selection.modelIndex);
-    const chosen: Array<[MeshData, MeshData]> = [];
-    for (const id of selection.ids) for (const source of this.byId.get(id) ?? []) chosen.push([source, this.members.get(source)!]);
-    return chosen;
-  }
+  private chosen(selection: Selection): Array<[MeshData, MeshData]> { return chosenMembers(this.members, this.byId, selection); }
 
   /** Take members off the books and retire their page ranges. */
   private unpage(sources: readonly MeshData[]): void {
@@ -230,6 +243,9 @@ export class SceneCompact {
       if (pieces?.length === 0) this.byId.delete(source.expressId);
     }
     this.store.retire(sources, this.gpu!.device);
+    // Their groups' boxes and LOD shrink: a drain builds the pages holding them again (all of them, when a build was under way).
+    if (this.scene.lodBuildsEnabled) this.retired = this.lod || this.retired === 'all' ? 'all' : new Set([...(this.retired ?? []), ...sources]);
+    this.lod = null;
     this.scene.bumpPickGeometryRevision();
   }
 
@@ -244,7 +260,7 @@ export class SceneCompact {
       (selected ? decoded : keep).push(mesh);
     }
     this.queue = keep;
-    this.toBuckets(decoded);
+    this.toBuckets(decoded, true);
     return decoded.length > 0;
   }
 
@@ -258,26 +274,28 @@ export class SceneCompact {
    * Decoded queued meshes onto the bucket path. During a stream they join its queue; outside one they are
    * appended at once, since a streaming fragment would wait for a finalize that never comes (a device
    * recovery whose pipelines did not come back, an edit right after one). One the bucket path refuses
-   * keeps the queue, as any f32 mesh would.
+   * goes to the queue like any f32 mesh, whose flush skips it with a warning.
    */
-  private toBuckets(meshes: MeshData[]): void {
+  private toBuckets(meshes: MeshData[], edit = false): void {
     if (meshes.length === 0) return;
     const scene = this.scene;
     for (const mesh of meshes) materializeCompactMesh(mesh);
     const now = this.gpu && !this.streaming ? meshes.filter((mesh) => !scene.refusesBucketPath(scene.modelTranslations.placeMesh(mesh))) : [];
     if (now.length > 0) scene.appendToBatches(now, this.gpu!.device, this.gpu!.pipeline, false, false);
-    for (const mesh of meshes) if (!now.includes(mesh)) scene.meshQueue.push(...scene.splitMeshForStreaming(mesh));
+    for (const mesh of meshes) if (!now.includes(mesh)) {
+      const pieces = scene.splitMeshForStreaming(mesh);
+      if (edit) for (const piece of pieces) this.editPieces.add(scene.modelTranslations.placeMesh(piece));
+      for (const piece of pieces) scene.snapshots.notePiece(piece, mesh); // a finished-scene capture counts them as queued pieces
+      scene.meshQueue.push(...pieces);
+    }
   }
 
   /**
-   * Move the compact meshes `selection` names (every one by default) to the
-   * bucket path; the others stay on their pages. Queued ones are decoded and
-   * queued there; uploaded ones are decoded, retired from their pages and
-   * appended to buckets. Returns whether anything moved.
-   *
-   * Each mesh is judged first: one the bucket path would refuse stays on its
-   * page, the rest move, and the call then throws, so an edit of that mesh
-   * fails while edits of every other mesh go on working.
+   * Move the compact meshes `selection` names (every one by default) to the bucket path; the others stay on
+   * their pages. Queued ones are decoded and queued there; uploaded ones are decoded, retired from their pages
+   * and appended to buckets. Returns whether anything moved. Each mesh is judged first: one the bucket path
+   * would refuse stays on its page, the rest move, and the call then throws, so an edit of that mesh fails
+   * while edits of every other mesh go on working.
    */
   demote(selection?: CompactSelection): boolean {
     const normal = normalize(selection);
@@ -286,12 +304,10 @@ export class SceneCompact {
   }
 
   /**
-   * The quantized pipelines went away: every uploaded page moves to buckets,
-   * but queued meshes stay queued, still compact. A device recovery turns the
-   * pipelines off while it rebuilds them, after the lost pages were queued
-   * again; sent to the bucket queue then, they became streaming fragments no
-   * stream would ever finalize. `drain` judges them against the pipelines it
-   * finds (and decodes them only if the pipelines stay off).
+   * The quantized pipelines went away: every uploaded page moves to buckets, but queued meshes stay queued,
+   * still compact. A device recovery turns the pipelines off while it rebuilds them, after the lost pages were
+   * queued again; sent to the bucket queue then, they became streaming fragments no stream would ever
+   * finalize. `drain` judges them against the pipelines it finds (and decodes them only if they stay off).
    */
   demotePages(): boolean {
     return this.demoteChosen(this.chosen(undefined));
@@ -300,13 +316,13 @@ export class SceneCompact {
   /** Move `chosen` to buckets, keeping refused meshes paged; throws for those when `strict` (an edit of them cannot proceed). */
   private demoteChosen(chosen: ReadonlyArray<[MeshData, MeshData]>, strict = true): boolean {
     if (chosen.length === 0) return false;
-    const refused = new Set(chosen.filter(([, kept]) => this.scene.refusesBucketPath(kept)));
+    const refused = new Set(chosen.filter(([source]) => this.scene.refusesBucketPath(this.scene.modelTranslations.placeMesh(source)))); // what the append sees
     const moving = refused.size === 0 ? chosen : chosen.filter((pair) => !refused.has(pair));
     if (moving.length > 0) this.move(moving);
     if (refused.size === 0) return true;
     for (const [source] of refused) this.refused.add(source);
     const [[first]] = refused;
-    const message = `[compactGeom] ${refused.size} compact mesh(es) of entity #${first.expressId}${refused.size > 1 ? ' and others' : ''} have no topology-safe f32 frame; they stay on their pages`;
+    const message = `[compactGeom] ${refused.size} compact mesh(es) of entity #${first.expressId}${refused.size > 1 ? ' and others' : ''} have a placed origin past f32 range; they stay on their pages`;
     if (strict) throw new Error(message);
     console.warn(message);
     return moving.length > 0;
@@ -315,7 +331,7 @@ export class SceneCompact {
   private move(moving: ReadonlyArray<[MeshData, MeshData]>): void {
     const scene = this.scene;
     // The bucket path registers each mesh again: take the page-time registrations out first.
-    this.forget(new Set(moving.map(([, kept]) => kept)));
+    forgetRegistrations(this.scene.meshDataMap, new Set(moving.map(([, kept]) => kept)));
     const sources = moving.map(([source, kept]) => {
       materializeCompactMesh(kept);
       materializeCompactMesh(source);
@@ -324,17 +340,15 @@ export class SceneCompact {
     // `drain` uploaded them, so its device is known. While a stream or its finalize is under way they
     // join it as fragments; a synchronous rebuild would republish the batch list without the stream's.
     const streaming = this.streaming;
-    let failure: unknown;
-    let failed = false;
-    try {
-      scene.appendToBatches(sources, this.gpu!.device, this.gpu!.pipeline, streaming, true);
-    } catch (error) {
-      failure = error;
-      failed = true;
-    }
-    // The append validates before it changes anything and builds GPU batches last. If it refused the
-    // meshes outright they are in no bucket: the pages still draw them, so pages and registrations stay.
-    if (failed && !moving.every(([, kept]) => scene.meshDataMap.get(kept.expressId)?.includes(kept))) {
+    // Streamed, they join split like any streamed mesh: a capture notes exactly those pieces, as a reopen splits them.
+    const appended = streaming ? sources.flatMap((source) => { const pieces = scene.splitMeshForStreaming(source); for (const piece of pieces) scene.snapshots.notePiece(piece, source); return pieces; }) : sources;
+    const placed = appended.map((piece) => scene.modelTranslations.placeMesh(piece));
+    if (streaming) for (const piece of placed) this.editPieces.add(piece);
+    let failure: unknown, failed = false;
+    try { scene.appendToBatches(appended, this.gpu!.device, this.gpu!.pipeline, streaming, true); } catch (error) { failure = error; failed = true; }
+    // The append skips none of these (`demoteChosen` judged their placed copies by its rule; a piece keeps its source's origin) and builds GPU batches last.
+    // If it threw before registering them they are in no bucket: the pages still draw them, so pages and registrations stay.
+    if (failed && !placed.every((piece) => scene.meshDataMap.get(piece.expressId)?.includes(piece))) {
       for (const source of sources) scene.addMeshData(source);
       throw failure;
     }
@@ -343,11 +357,7 @@ export class SceneCompact {
     if (failed) throw failure;
   }
 
-  /**
-   * Stop drawing the given entities' meshes from pages without moving them
-   * anywhere, for a removal: the caller drops their registrations. Queued
-   * ones are discarded.
-   */
+  /** Stop drawing the given entities' meshes from pages without moving them anywhere, for a removal: the caller drops their registrations. Queued ones are discarded. */
   drop(ids: Iterable<number>): void {
     const selection = { ids: new Set(ids) };
     // Queued meshes of a removed entity are discarded: uploaded later, the entity would come back.
@@ -356,40 +366,35 @@ export class SceneCompact {
     if (sources.length > 0) this.unpage(sources);
   }
 
-  /**
-   * The GPU device is lost, and every page with it. The paged meshes are
-   * queued again, still compact, and upload to the next device at its first
-   * `drain`. Nothing here touches the lost device.
-   */
+  /** The GPU device is lost, and every page with it. The paged meshes are queued again, still compact, and upload to the next device at its first `drain`. Nothing here touches the lost device. */
   onDeviceLost(): void {
     if (this.members.size === 0 && this.store.size === 0) return;
     this.requeuePages(false);
   }
 
-  /** Every paged mesh back in the queue, still compact, and no page left. */
+  /** Every paged mesh back in the queue, still compact, and no page left. Settled pages (trimmed, no stream, nothing queued or owed a judgment) come back
+   *  with their verdicts: judged afresh, an edit since (a recolour, a move) that put a mesh in its bucket would decode the rest of its group. */
   private requeuePages(release: boolean): void {
-    this.forget(new Set(this.members.values()));
+    const settled = this.trimAfterDrain === 'restore' || (!this.streaming && !this.trimAfterDrain && !this.unsettled && this.scene.meshQueue.length === 0);
+    forgetRegistrations(this.scene.meshDataMap, new Set(this.members.values()));
     this.queue = [...this.members.keys()].concat(this.queue);
     this.members.clear();
     this.byId.clear();
     this.store.destroy(release);
-    this.combined = null;
+    this.combined = this.lod = this.retired = null;
     this.gpu = null;
     this.demotionPages.clear(); // it was asked of pages that no longer exist
     this.refused = new WeakSet(); // judged again on the pages they come back to
-    this.trimAfterDrain = true;
+    this.trimAfterDrain = settled ? 'restore' : 'judge';
     this.scene.bumpPickGeometryRevision();
   }
 
   /** Drop everything without rebuilding (the Scene is clearing its flat geometry). */
   clear(): void {
     this.store.destroy();
-    this.queue = [];
-    this.members.clear();
-    this.byId.clear();
-    this.combined = null;
-    this.demotionPages.clear();
-    this.refused = new WeakSet();
-    this.trimAfterDrain = false;
+    this.queue = []; this.members.clear(); this.byId.clear(); this.combined = this.lod = this.retired = null;
+    this.demotionPages.clear(); this.refused = new WeakSet();
+    this.arrivals.clear(); this.editPieces = new WeakSet(); this.trimAfterDrain = false; this.decodes = {}; this.took = false;
+    forgetGroups(this.scene); // its chunking may change before the same meshes come back
   }
 }

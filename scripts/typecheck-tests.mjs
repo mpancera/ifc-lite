@@ -75,7 +75,7 @@ import { isMainEntry } from './lib/is-main-entry.mjs';
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT_NAME = 'typecheck-tests.mjs';
-const TSC = path.join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+const TSC = path.join(REPO_ROOT, 'scripts', 'tsc7.mjs'); // TypeScript 7
 const TEST_FILE_RE = /\.test\.(ts|tsx|mts|cts)$/;
 // `target` is Rust's build directory (apps/server is a crate). Nothing under
 // it matches TEST_FILE_RE, so skipping it fixes no false positive — it stops
@@ -523,7 +523,7 @@ async function audit({
     try {
       rootFiles = (JSON.parse(output).files ?? []).map((f) => path.resolve(dir, f));
     } catch {
-      problems.push(`${rel}: could not read the resolved config for ${toPosix(path.relative(scanRoot, project))}`);
+      problems.push(`${rel}: could not read the resolved config for ${toPosix(path.relative(scanRoot, project))}: ${output.trim().split('\n')[0]}`);
     }
     const covered = new Set(rootFiles.filter((f) => TEST_FILE_RE.test(f)));
     const missing = onDisk.filter((f) => !covered.has(f));
@@ -579,14 +579,14 @@ async function audit({
   return 0;
 }
 
+/** Every `packages/*` test program `--all` checks. */
+const packageTestPrograms = () => workspaceDirs()
+  .filter((d) => toPosix(path.relative(REPO_ROOT, d)).startsWith('packages/'))
+  .flatMap((dir) => { const p = writeTestProgram(dir); return p ? [{ dir, config: p.config }] : []; });
+
 /** Repo-wide mode used by `pnpm typecheck:tests`: check every package. */
 async function checkAll() {
-  const dirs = workspaceDirs().filter((d) => toPosix(path.relative(REPO_ROOT, d)).startsWith('packages/'));
-  const targets = [];
-  for (const dir of dirs) {
-    const program = writeTestProgram(dir);
-    if (program) targets.push({ dir, config: program.config });
-  }
+  const targets = packageTestPrograms();
   let failures = 0;
   let next = 0;
   const worker = async () => {

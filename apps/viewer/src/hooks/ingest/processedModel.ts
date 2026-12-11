@@ -10,14 +10,14 @@
  * "could not be opened" leaves a host with nothing to fix.
  */
 
-import { IfcServerError, normalizeProcessedModelHash, processedModelSize } from '@ifc-lite/server-client';
+import { normalizeProcessedModelHash, processedModelSize } from '@ifc-lite/server-client/processed-model';
 import type { ProcessedModelRecord, ProcessedModelSource } from '@/lib/processed-model';
 import { resolve as translate } from '@/i18n/registry';
 import type { TranslationKey } from '@/i18n';
 import { isNetworkUnavailableError } from '@/lib/cancelled-and-network-errors';
 import { formatLoadError } from '@/lib/load-error-message';
 import { messageOf } from '@/lib/load-errors';
-import { reportLoadFailure } from './loadFailureReport.js';
+import type { FederatedModel } from '@/store';
 
 export type ModelLoadSource =
   | { file: File; name?: never; processedModel?: never }
@@ -30,7 +30,7 @@ export function normalizedProcessedModel(ref: ProcessedModelSource): ProcessedMo
 
 /** A cause found in the viewer, before or instead of a server answer. */
 export class ProcessedModelUnavailable extends Error {
-  constructor(readonly reason: 'no-server' | 'unreachable' | 'parquet-init') {
+  constructor(readonly reason: 'no-server' | 'unreachable' | 'parquet-init' | 'no-properties') {
     super(`Processed model unavailable: ${reason}`);
     this.name = 'ProcessedModelUnavailable';
   }
@@ -51,12 +51,33 @@ const VIEWER_CAUSES: Record<ProcessedModelUnavailable['reason'], () => Processed
   'no-server': () => failure('viewportLighting.container.processedModel.noServer', 'no_server', false),
   unreachable: () => failure('viewportLighting.container.processedModel.unreachable', 'server_unreachable', false),
   'parquet-init': () => failure('viewportLighting.container.processedModel.unsupported', 'unsupported', true),
+  // A federated model needs its store for its ID range; the server may still be writing it.
+  'no-properties': () => failure('viewportLighting.container.processedModel.noProperties', 'no_properties', true),
 };
 
-/** Report an unsupported target without entering the model-load lifecycle. */
-export function refuseFederatedProcessedModel(onLoadError?: (message: string) => void): void {
-  const message = translate('viewportLighting.container.processedModel.notPrimary');
-  reportLoadFailure(message, 'processed_model_not_primary', null, onLoadError);
+/**
+ * The record a federated processed model leaves when it cannot be opened: listed
+ * beside the loaded models with its reason, like a failed primary, owning no IDs.
+ */
+export function failedFederatedProcessedModel(slot: {
+  id: string; name: string; processedModel: ProcessedModelRecord; message: string; visible?: boolean; loadedAt?: number;
+}): FederatedModel {
+  return {
+    id: slot.id, name: slot.name, ifcDataStore: null, geometryResult: null,
+    visible: slot.visible ?? true, collapsed: true, schemaVersion: 'IFC4',
+    loadedAt: slot.loadedAt ?? Date.now(), fileSize: slot.processedModel.bytes, processedModel: slot.processedModel,
+    idOffset: 0, maxExpressId: 0, loadState: 'error', geometryLoadState: 'error', metadataLoadState: 'idle',
+    interactiveReady: false, cacheState: 'none', loadError: slot.message,
+  };
+}
+
+function isIfcServerError(error: unknown): error is Error & { status: number; code: string } {
+  return error instanceof Error
+    && error.name === 'IfcServerError'
+    && 'status' in error
+    && typeof error.status === 'number'
+    && 'code' in error
+    && typeof error.code === 'string';
 }
 
 /** `error` is what the load threw; `null` when it ended without saying why. */
@@ -66,7 +87,7 @@ export function describeProcessedModelFailure(error: unknown): ProcessedModelFai
     return failure('viewportLighting.container.processedModel.unknown', 'unknown', true);
   }
   if (error instanceof ProcessedModelUnavailable) return VIEWER_CAUSES[error.reason]();
-  if (error instanceof IfcServerError) {
+  if (isIfcServerError(error)) {
     if (error.status === 404) return failure('viewportLighting.container.processedModel.notStored', 'not_stored', false);
     if (error.status === 401 || error.status === 403) return failure('viewportLighting.container.processedModel.forbidden', 'forbidden', false);
     if (error.status === 408 || error.status === 429 || error.status === 503) return failure('viewportLighting.container.processedModel.busy', 'server_busy', true);

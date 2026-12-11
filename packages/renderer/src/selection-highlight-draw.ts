@@ -23,6 +23,7 @@ import { MESH_FLAG_RTE_DRAWABLE, MESH_UNIFORM_OFFSET, packRteFragmentSpace, pack
 import { ensureMeshUniform } from './mesh-uniform-resources.js';
 import type { RenderPipeline } from './pipeline.js';
 import type { RelativeToEyeFrame } from './relative-to-eye.js';
+import { drawWithModes } from './lod-parts.js';
 import { isBorrowedSelection, stageBorrowedSelection } from './textured-selection.js';
 import type { BatchedMesh, ClipBox, ExtraClipPlane, Mesh } from './types.js';
 
@@ -30,7 +31,7 @@ export interface HighlightDrawFrame {
   pass: GPURenderPassEncoder;
   device: GPUDevice;
   pipeline: Pick<RenderPipeline, 'getUniformBufferSize' | 'getBindGroupLayout' | 'getSelectionPipeline' | 'getTexturedSelectionPipeline' | 'getBatchSelectionPipeline'>;
-  usePipeline(pipeline: GPURenderPipeline): void;
+  bindPipeline(pipeline: GPURenderPipeline): void;
   /** The frame's shared uniform template, its flags lanes and its override lanes. */
   tpl: Float32Array;
   tplFlags: Uint32Array;
@@ -84,13 +85,14 @@ export function drawSelectionHighlights(meshes: readonly Mesh[], f: HighlightDra
     if (!stageBatchHighlight(mesh, tpl) && !stageBorrowedSelection(mesh, tpl)) f.device.queue.writeBuffer(mesh.uniformBuffer, 0, tpl);
     if (batch) f.onBatchDrawn(batch);
 
-    f.usePipeline(pipeline);
+    f.bindPipeline(pipeline);
     pass.setBindGroup(0, mesh.bindGroup);
     // A compact page grows in place while a model streams: draw its current buffers and count, not the record's.
     const page = batch?.indexFormat ? batch : undefined;
     pass.setVertexBuffer(0, page?.vertexBuffer ?? mesh.vertexBuffer);
     pass.setIndexBuffer(page?.indexBuffer ?? mesh.indexBuffer, page?.indexFormat ?? 'uint32');
-    pass.drawIndexed(page?.indexCount ?? mesh.indexCount, 1, 0, 0, 0);
+    if (page?.normalModes) drawWithModes(pass, page.indexCount);
+    else pass.drawIndexed(page?.indexCount ?? mesh.indexCount, 1, 0, 0, 0);
     draws++;
   }
   return draws;

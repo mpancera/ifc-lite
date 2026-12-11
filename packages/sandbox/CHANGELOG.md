@@ -1,5 +1,40 @@
 # @ifc-lite/sandbox
 
+## 4.1.0
+
+### Minor Changes
+
+- [#12425](https://github.com/LTplus-AG/ifc-lite/pull/12425) [`aec2897`](https://github.com/LTplus-AG/ifc-lite/commit/aec289770a2ffaaac560050f4f52131a64748102) Thanks [@louistrue](https://github.com/louistrue)! - Let viewer extension commands with `model.read` validate IDS XML against the active IFC model. The sandbox returns the validation report with overall counts and failing entity details.
+
+- [#12449](https://github.com/LTplus-AG/ifc-lite/pull/12449) [`2630abe`](https://github.com/LTplus-AG/ifc-lite/commit/2630abef38182a8589632956772926b6b84b8c5e) Thanks [@louistrue](https://github.com/louistrue)! - Expose read-only element bounds to viewer extension commands under the existing `model.read` grant. `bim.model.bounds` accepts a model-scoped entity reference and reports the placed world box in IFC Z-up metres.
+
+### Patch Changes
+
+- Updated dependencies [[`aec2897`](https://github.com/LTplus-AG/ifc-lite/commit/aec289770a2ffaaac560050f4f52131a64748102), [`2630abe`](https://github.com/LTplus-AG/ifc-lite/commit/2630abef38182a8589632956772926b6b84b8c5e), [`4eb903f`](https://github.com/LTplus-AG/ifc-lite/commit/4eb903f5b5ffe1652ead315b66e706f3f438543d), [`3c22a74`](https://github.com/LTplus-AG/ifc-lite/commit/3c22a746c353155c3b82bb3e62765941716f2d3c), [`899f3d3`](https://github.com/LTplus-AG/ifc-lite/commit/899f3d3e7c5c2c4594972a13dcf199bcf654d767), [`6a05149`](https://github.com/LTplus-AG/ifc-lite/commit/6a05149fb003b5aeafaef6817ac0cfb4ee2b07bb)]:
+  - @ifc-lite/extensions@0.13.0
+  - @ifc-lite/sdk@11.1.0
+
+## 4.0.0
+
+### Major Changes
+
+- [#11775](https://github.com/LTplus-AG/ifc-lite/pull/11775) [`efcdab2`](https://github.com/LTplus-AG/ifc-lite/commit/efcdab2d8927c1e5804ee24fecc45356d66ef72e) Thanks [@louistrue](https://github.com/louistrue)! - Sandbox arguments, console values, and script results now have a maximum nesting depth of 64. This prevents guest values from exhausting the host stack during decoding. A script that previously transferred a deeper value now raises a script error at that boundary.
+  
+  When upgrading, flatten deep values or pass smaller subtrees in separate calls, log entries, or results. The root is depth zero. Use `limits.maxDumpDepth` to set a lower limit when creating a sandbox or calling `bim.sandbox.eval`.
+
+### Minor Changes
+
+- [#11617](https://github.com/LTplus-AG/ifc-lite/pull/11617) [`2e18fe1`](https://github.com/LTplus-AG/ifc-lite/commit/2e18fe1a48ee4b8833aee757736f5f32f402314d) Thanks [@louistrue](https://github.com/louistrue)! - `IfcCreator.addElement` and `addAxisElement` now write each product with its schema's full attribute list. A generic `IfcSpace` gets `LongName`, `CompositionType`, `PredefinedType` and `ElevationWithFlooring` instead of a 7-attribute record. The STEP keyword is always written upper case. Types the generic writers cannot place in a storey correctly are refused with an error instead of producing invalid relationships. That covers groups (`IfcZone`, `IfcSystem`, `IfcGroup`), which are not products, and spatial elements other than `IfcSpace` (`IfcSite`, `IfcBuilding`, `IfcBuildingStorey`, `IfcFacilityPart`, …). Abstract entities, feature elements (`IfcOpeningElement`), types the target schema does not define and `USERDEFINED` without an `ObjectType` are refused too, and every refusal throws before any record is written. The sandbox `bim.create.addElement`/`addAxisElement` pass these refusals through to scripts, and their descriptions say which types the writers accept.
+
+### Patch Changes
+
+- [#11638](https://github.com/LTplus-AG/ifc-lite/pull/11638) [`4db4f62`](https://github.com/LTplus-AG/ifc-lite/commit/4db4f6258bc22927a4d51bd4b787c459797859c0) Thanks [@louistrue](https://github.com/louistrue)! - Add `script_run` and `script_run_mutate`: run JavaScript against the `bim` SDK in the `@ifc-lite/sandbox` QuickJS sandbox, with `timeout_ms` and `memory_mb` limits. `script_run` has no `bim.mutate`, `bim.store`, `bim.export` or `bim.create`; `script_run_mutate` is hidden under `--read-only` and gets `bim.export` and `bim.create` only when the token also holds the `export` scope; both tools need `read`, and `script_run_mutate` also needs `mutate`. Script code runs synchronously on the server's event loop, so other requests wait while it runs; `timeout_ms` tops out at 30 s. Neither gets network, files or viewer access. Tools can now declare an `outputSchema`, advertised in `tools/list`; when that schema excludes errors, an error result carries its `{ code, message, details, hint }` envelope in the text block instead of `structuredContent`, so clients that validate it against the schema still see the error.
+  
+  Add an opt-in sandbox bridge mode for callers that pre-serialize dumped arguments. The MCP script tools use it to deliver the same JSON data checked inside the script realm.
+- Updated dependencies [[`e3432ad`](https://github.com/LTplus-AG/ifc-lite/commit/e3432ade5063fd9c3d7e5579890b14f64fd8540e), [`efcdab2`](https://github.com/LTplus-AG/ifc-lite/commit/efcdab2d8927c1e5804ee24fecc45356d66ef72e), [`bd51038`](https://github.com/LTplus-AG/ifc-lite/commit/bd5103847a0fa5b2ae928ac4c34ce19a954c9c56), [`484fcab`](https://github.com/LTplus-AG/ifc-lite/commit/484fcab6ce70466ba0d1a5ddca38fb8485187785)]:
+  - @ifc-lite/a2ui@0.3.0
+  - @ifc-lite/sdk@11.0.0
+
 ## 3.1.0
 
 ### Minor Changes

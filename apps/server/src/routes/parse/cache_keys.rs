@@ -43,7 +43,7 @@ pub(crate) fn cache_key_from_parts(
 ///
 /// Lives beside [`cache_key_from_parts`] because that is what it protects. The
 /// hash a client supplies is concatenated into `{hash}-{filter}{quality}` and
-/// the namespace suffix (`-parquet-v8`, `-datamodel-v8`, ...) is appended after
+/// the namespace suffix (`-parquet-v8`, `-datamodel-v9`, ...) is appended after
 /// it, so a caller-shaped string is a caller-shaped cache key. Checking the
 /// shape keeps the value to the one job it has, naming a file.
 ///
@@ -101,9 +101,11 @@ pub(crate) fn request_cache_key(data: &[u8], query: &ParseQuery, quality: Tessel
 /// v7 with PROCESSING-5 (#7691): `metadata.schema_version` is now header-only;
 /// GUID or DATA text no longer reports IFC4 (a whole-file search matched
 /// `ifc4` inside GUIDs, so many IFC2X3 models were cached as IFC4).
+/// v8 with #12726: `symbolic_data.fills[]` carries authored `style`
+/// (none/solid/hatch); v7 entries have no `style` and read back as outlines.
 /// Bump again on any change to what `ParseResponse` means on the wire.
 pub(crate) fn json_response_cache_key(cache_key: &str) -> String {
-    format!("{cache_key}-json-v7")
+    format!("{cache_key}-json-v8")
 }
 
 /// The flat Parquet geometry entry for a request cache key, under the LAYOUT
@@ -240,19 +242,14 @@ pub(crate) fn parquet_optimized_metadata_cache_key(cache_key: &str) -> String {
 /// the reader (`get_data_model`): three separate literals could disagree, and a
 /// reader looking up a key nobody writes answers `202` forever.
 ///
-/// The suffix bumps on EVERY change to the data-model payload's columns.
-/// `v8` adds complete material association fields (#5296); a warm `v7` cache
-/// cannot support material value checks even after the server is upgraded.
-///
-/// The entities VARIANT (#6034) is a separate namespace, not a version:
-/// `-datamodel-v8` for every STEP instance (unchanged, so a default request
-/// keeps hitting the entries already on disk) and `-datamodel-rooted-v8` for
-/// the rooted-only table. Both carry the one version number, so a payload bump
-/// retires both at once. They coexist, and neither can answer for the other:
+/// Advance this version when a cached table would preserve obsolete values.
+/// v9 recomputes storey assignments for elements contained in spaces (#11468).
+/// The entities variant (#6034) is a separate namespace. The full and rooted
+/// entries share a version and neither can answer for the other:
 /// a client that asked for the rooted table must not be handed 60 MB it asked
 /// not to download, and one that did not must not lose rows it looks up.
 pub(crate) fn data_model_cache_key(cache_key: &str, entities: DataModelEntities) -> String {
-    format!("{cache_key}-datamodel{}-v8", entities.cache_infix())
+    format!("{cache_key}-datamodel{}-v9", entities.cache_infix())
 }
 
 /// Where a background fill records why it refused a data model (#7675: a
@@ -336,6 +333,7 @@ pub(crate) async fn stored_size(cache: &DiskCache, key: &str) -> Result<u64, Api
 /// Build the symbolic-data cache key for a given file cache key.
 /// v2 requires direct fill provenance (#4459); v1 remains decodable but is
 /// not a fresh extraction for 3D routing. Geometry namespaces stay unchanged.
+/// v5 adds each fill's authored `style` (#12726); v4 entries lack it.
 /// v3 re-bases the stream by the mesh frame selection, placement-bounds
 /// fallback included (#4665). A v2 entry for a model the sampler cannot read
 /// is left unshifted, up to the whole offset away from the meshes.
@@ -353,10 +351,10 @@ pub(crate) async fn stored_size(cache: &DiskCache, key: &str) -> Result<u64, Api
 /// is the full `{hash}-{opening_filter}` key, matching the value embedded in
 /// each response's metadata header.
 pub(crate) fn symbolic_cache_key(cache_key: &str) -> String {
-    format!("{}-symbolic-v4", cache_key)
+    format!("{}-symbolic-v5", cache_key)
 }
 
-/// Serialize symbolic data and write it to the cache under `{cache_key}-symbolic-v4`.
+/// Serialize symbolic data and write it to the cache under `{cache_key}-symbolic-v5`.
 ///
 /// Always stores the JSON (even when empty) so the fetch endpoint can return a
 /// definitive `200` with empty arrays rather than looping on `202`.

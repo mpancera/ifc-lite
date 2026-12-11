@@ -70,6 +70,8 @@ const { getNonRelRefListTypes, getNonRelRefListRegistryNames } = await src('pack
 const NONREL_REF_LIST_TYPES = getNonRelRefListTypes();
 const NONREL_REF_LIST_REGISTRY_NAMES = getNonRelRefListRegistryNames();
 const { STYLE_RESCUE_TYPES } = await src('packages/export/src/style-closure.ts');
+const { getEntityLengthPlan } = await src('packages/export/src/unit-normalize.ts');
+const { entityLengthPlanSection } = await import('./lib/entity-length-plans.mjs');
 const { resolveExpressBase } = await src('packages/export/src/step-serialization.ts');
 const { getAttributeNamesForSchema, getAllAttributesForEntity, SCHEMA_REGISTRY, getSchemaRegistryForVersion } = await src('packages/parser/dist/index.js');
 const { ENTITIES_IFC2X3, ENTITIES_IFC4_EXPRESS, ENTITIES_IFC4X3, PropertyValueType } = await src('packages/data/dist/index.js');
@@ -166,7 +168,7 @@ for (const upper of [...universe.keys()].sort()) {
   const reals = ['IFC2X3', 'IFC4', 'IFC4X3'].map((v) => mask(getRealTypedSlots(type, v), type));
   if (names.every((n) => n === null) && registryNames.every((n) => n === null) && enums === 0n && strings === 0n && reals.every((r) => r === 0n)) continue;
   rows.push(
-    `    (${JSON.stringify(upper)}, [${[...names, ...registryNames].map(listIndex).join(', ')}], ${enums}, ${strings}, [${reals.join(', ')}]),`,
+    `    (${JSON.stringify(upper)}, [${[...names, ...registryNames].map(listIndex).join(', ')}], &SlotMasks { enums: ${enums}, strings: ${strings}, reals: [${reals.join(', ')}] }),`,
   );
 }
 
@@ -246,6 +248,7 @@ const listRows = [...lists.keys()].map((key) => {
   const names = key.split('\u0000');
   return `    &[${names.map((n) => JSON.stringify(n)).join(', ')}],`;
 });
+const dimensionalSection = entityLengthPlanSection({ getEntityLengthPlan, universe });
 
 const text = `// This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -269,11 +272,16 @@ ${listRows.join('\n')}
 /// Index into [\`NAME_LISTS\`], or none.
 pub const NONE: u16 = u16::MAX;
 
-/// \`(UPPERCASE type, name lists [attrIndex for IFC2X3, IFC4, IFC4X3, no
-/// schema; getAttributeNamesForSchema for IFC2X3, IFC4, IFC4X3], enum-slot
-/// mask, string-slot mask, REAL-slot masks for [IFC2X3, IFC4, IFC4X3])\`,
-/// sorted by type for binary search.
-pub type SlotRow = (&'static str, [u16; 7], u64, u64, [u64; 3]);
+/// Shared masks for serializing named edits. Identical masks have one static representation.
+pub struct SlotMasks {
+    pub enums: u64,
+    pub strings: u64,
+    /// REAL slots in IFC2X3, IFC4 and IFC4X3.
+    pub reals: [u64; 3],
+}
+
+/// Uppercase type, name lists (four attrIndex and three registry columns), and slot types.
+pub type SlotRow = (&'static str, [u16; 7], &'static SlotMasks);
 
 pub static SLOT_ROWS: &[SlotRow] = &[
 ${rows.join('\n')}
@@ -363,6 +371,8 @@ pub struct ValueMember {
 pub static IFC_VALUE_MEMBERS: &[ValueMember] = &[
 ${leaves.join('\n')}
 ];
+
+${dimensionalSection}
 `;
 
 const outPath = join(ROOT, OUT_REL);

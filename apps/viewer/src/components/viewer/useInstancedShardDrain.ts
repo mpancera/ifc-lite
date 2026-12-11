@@ -48,7 +48,7 @@ export interface InstancedShardDrainParams {
   finalBoundsRefittedRef: MutableRefObject<boolean>;
   lastFitPolicyKindRef: MutableRefObject<'compact' | 'linear' | null>;
   lastGeometryRef: MutableRefObject<MeshData[] | null>;
-  /** Whether the load is still streaming: a shard-only exact load fits once it is not. */
+  /** Whether the load is still streaming: an exact load's shard-only fit is partial while it is, its completion fit once not. */
   isStreaming?: boolean;
 }
 
@@ -90,107 +90,114 @@ export function useInstancedShardDrain(params: InstancedShardDrainParams): void 
     if (hasPendingInstancedShards()) schedule.current?.();
   }, [modelIdToIndex, modelIdToOffset]);
 
-  useEffect(() => {
-    if (!isInitialized) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let failures = 0;
-    const drain = () => {
-      timer = undefined;
-      const p = latest.current;
-      const renderer = p.rendererRef.current;
-      const device = renderer?.getGPUDevice();
-      // No device (lost or not yet up): keep the shards queued. Recovery bumps
-      // `gpuRecoveryEpoch`, which re-subscribes and drains again.
-      if (!renderer || !device) return;
-      const scene = renderer.getScene();
-      try {
-        drainInstancedShards((shards, settle) => {
-          const trace = activeLoadTrace(); // #6979: shards only arrive while a load streams
-          const ownerless: string[] = [];
-          let uploaded = 0;
-          const liveModels = useViewerStore.getState().models;
-          // Fork: the GPU gets the shards; the MESH LIST does not, and that list
-          // is what the 2D cut, room labels, device marks, class tree and
-          // element count read. Expanded per model so an instanced element is
-          // an element everywhere, flagged `instancedOccurrence` so the upload
-          // path leaves it alone. No ifcType here: the data model parses in
-          // parallel; `fillMissingIfcTypes` names them on append/finalize.
-          const expandedByModel = new Map<string, MeshData[]>();
-          for (const pending of shards) {
-            const { modelId, bytes } = pending;
-            // No maps at all is the single-model legacy wiring (index 0, offset 0).
-            const modelIndex = p.modelIdToIndex ? p.modelIdToIndex.get(modelId) : 0;
-            const idOffset = p.modelIdToOffset ? p.modelIdToOffset.get(modelId) : 0;
-            if (modelIndex === undefined || idOffset === undefined) {
-              if (liveModels.has(modelId)) settle(pending, 'waiting');
-              else { ownerless.push(modelId); settle(pending, 'dropped'); }
-              continue;
-            }
-            // CRITICAL: never let a shard decode/upload throw out of the drain.
-            // addInstancedShard creates GPU buffers; on a degraded backend whose
-            // device is being lost (e.g. CI's SwiftShader), createBuffer throws.
-            // Instanced overlays are non-essential, so a failed shard is dropped:
-            // the flat geometry still renders.
-            let outcome: 'uploaded' | 'dropped' = 'dropped';
-            try {
-              const shard = trace.span('instanced.decode', () => decodeInstancedShard(new Uint8Array(bytes)));
-              if (shard) {
-                applyFederationOffsetToShard(shard, idOffset);
-                liftNewInstancedOccurrences(shard, p.currentLevelY ?? new Map());
-                trace.span('instanced.upload', () => scene.addInstancedShard(device, shard, modelIndex));
-                const expanded = expandInstancedShard(shard, { modelIndex });
-                if (expanded.length > 0) {
-                  const list = expandedByModel.get(modelId);
-                  if (list) list.push(...expanded); else expandedByModel.set(modelId, expanded);
-                }
-                uploaded++;
-                outcome = 'uploaded';
+  useEffect(() => (isInitialized ? subscribeDrain(latest, schedule) : undefined), [isInitialized, gpuRecoveryEpoch]);
+}
+
+/**
+ * Drain now and on every enqueue until the returned stop. Module-level, not in the hook: the queue keeps its
+ * listener until the next recovery, and a closure made in the hook shares that render's scope, so it kept
+ * `params` alive (its `geometry`: the model loaded at the last device recovery, held across every reopen since).
+ */
+function subscribeDrain(latest: MutableRefObject<InstancedShardDrainParams>, schedule: MutableRefObject<(() => void) | null>): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
+  const drain = () => {
+    timer = undefined;
+    const p = latest.current;
+    const renderer = p.rendererRef.current;
+    const device = renderer?.getGPUDevice();
+    // No device (lost or not yet up): keep the shards queued. Recovery bumps
+    // `gpuRecoveryEpoch`, which re-subscribes and drains again.
+    if (!renderer || !device) return;
+    const scene = renderer.getScene();
+    try {
+      drainInstancedShards((shards, settle) => {
+        const trace = activeLoadTrace(); // #6979: shards only arrive while a load streams
+        const ownerless: string[] = [];
+        let uploaded = 0;
+        let dropped = 0;
+        const liveModels = useViewerStore.getState().models;
+        // Fork: the GPU gets the shards; the MESH LIST does not, and that list
+        // is what the 2D cut, room labels, device marks, class tree and
+        // element count read. Expanded per model so an instanced element is
+        // an element everywhere, flagged `instancedOccurrence` so the upload
+        // path leaves it alone. No ifcType here: the data model parses in
+        // parallel; `fillMissingIfcTypes` names them on append/finalize.
+        const expandedByModel = new Map<string, MeshData[]>();
+        for (const pending of shards) {
+          const { modelId, bytes } = pending;
+          // No maps at all is the single-model legacy wiring (index 0, offset 0).
+          const modelIndex = p.modelIdToIndex ? p.modelIdToIndex.get(modelId) : 0;
+          const idOffset = p.modelIdToOffset ? p.modelIdToOffset.get(modelId) : 0;
+          if (modelIndex === undefined || idOffset === undefined) {
+            if (liveModels.has(modelId)) settle(pending, 'waiting');
+            else { ownerless.push(modelId); settle(pending, 'dropped'); }
+            continue;
+          }
+          // CRITICAL: never let a shard decode/upload throw out of the drain.
+          // addInstancedShard creates GPU buffers; on a degraded backend whose
+          // device is being lost (e.g. CI's SwiftShader), createBuffer throws.
+          // Instanced overlays are non-essential, so a failed shard is dropped:
+          // the flat geometry still renders.
+          let outcome: 'uploaded' | 'dropped' = 'dropped';
+          try {
+            const shard = trace.span('instanced.decode', () => decodeInstancedShard(new Uint8Array(bytes)));
+            if (shard) {
+              applyFederationOffsetToShard(shard, idOffset);
+              liftNewInstancedOccurrences(shard, p.currentLevelY ?? new Map());
+              trace.span('instanced.upload', () => scene.addInstancedShard(device, shard, modelIndex));
+              const expanded = expandInstancedShard(shard, { modelIndex });
+              if (expanded.length > 0) {
+                const list = expandedByModel.get(modelId);
+                if (list) list.push(...expanded); else expandedByModel.set(modelId, expanded);
               }
-            } catch (err) {
-              console.warn('[useInstancedShardDrain] instanced shard upload failed (device lost?), skipping:', err);
+              uploaded++;
+              outcome = 'uploaded';
             }
-            // Settled once its upload was attempted: a later throw cannot replay it.
-            settle(pending, outcome);
+          } catch (err) {
+            console.warn('[useInstancedShardDrain] instanced shard upload failed (device lost?), skipping:', err);
           }
-          noteDroppedInstancedShards('ownerless', ownerless.length, ownerless);
-          for (const [modelId, meshes] of expandedByModel) queueExpandedOccurrences(modelId, meshes);
-          if (uploaded === 0) return;
-          if (instanceOnlyLoadPossible(p.geometryKernel, scene) && p.geometry?.length === 0 && !p.appearanceSourceGeometry?.length
-            && scene.getInstancedModelIndices().length > 0) {
-            // A shard-only arrival owns the load. The retained kernel fits now. An exact load under
-            // the global instance plan may still stream flat geometry, so it fits at completion: in
-            // finalize, or here when its shards drain after the stream already ended.
-            if (p.geometryKernel === 'retained' || !p.isStreaming) {
-              fitInstanceOnlyBounds({ renderer, cameraFittedRef: p.cameraFittedRef, cameraSnapshotRef: p.cameraSnapshotRef,
-                geometryBoundsRef: p.geometryBoundsRef, finalBoundsRefittedRef: p.finalBoundsRefittedRef,
-                lastFitPolicyKindRef: p.lastFitPolicyKindRef, complete: p.geometryKernel !== 'retained',
-                initialAtCompletion: p.geometryKernel !== 'retained' });
-            }
-            p.lastGeometryRef.current = p.geometry;
-          }
-          renderer.requestRender();
-        });
-        failures = 0;
-      } catch (err) {
-        // The queue restored every shard the drain had not settled. Retry a few
-        // times with backoff; after that the next enqueue, owner change or
-        // device recovery drains again.
-        failures++;
-        console.error('[useInstancedShardDrain] drain failed; unsettled shards stay queued:', err);
-        if (failures <= 3 && hasPendingInstancedShards() && timer === undefined) timer = setTimeout(drain, 250 * 2 ** failures);
-      }
-    };
-    const later = () => { if (timer === undefined) timer = setTimeout(drain, 0); };
-    schedule.current = later;
-    const unsubscribe = subscribeInstancedShards((event) => {
-      if (event.kind === 'enqueued') later();
-    });
-    // Shards queued before the renderer was ready, or across a device recovery.
-    drain();
-    return () => {
-      if (schedule.current === later) schedule.current = null;
-      unsubscribe();
-      if (timer !== undefined) clearTimeout(timer);
-    };
-  }, [isInitialized, gpuRecoveryEpoch]);
+          // Settled once its upload was attempted: a later throw cannot replay it.
+          if (outcome === 'dropped') dropped++;
+          settle(pending, outcome);
+        }
+        noteDroppedInstancedShards('ownerless', ownerless.length, ownerless);
+        for (const [modelId, meshes] of expandedByModel) queueExpandedOccurrences(modelId, meshes);
+        if (uploaded === 0) { if (dropped > 0 || ownerless.length > 0) renderer.requestRender(); return; }
+        if (instanceOnlyLoadPossible(p.geometryKernel, scene) && p.geometry?.length === 0 && !p.appearanceSourceGeometry?.length
+          && scene.getInstancedModelIndices().length > 0) {
+          // A shard-only arrival owns the load and fits now, as the first flat batch would. An exact
+          // load under the global instance plan may still stream flat geometry: its first flat batch
+          // keeps this camera, and completion refits the whole scene (finalize, or here when its
+          // shards drain after the stream already ended).
+          const completed = p.geometryKernel !== 'retained' && !p.isStreaming;
+          fitInstanceOnlyBounds({ renderer, cameraFittedRef: p.cameraFittedRef, cameraSnapshotRef: p.cameraSnapshotRef,
+            geometryBoundsRef: p.geometryBoundsRef, finalBoundsRefittedRef: p.finalBoundsRefittedRef,
+            lastFitPolicyKindRef: p.lastFitPolicyKindRef, complete: completed, initialAtCompletion: completed });
+          p.lastGeometryRef.current = p.geometry;
+        }
+        renderer.requestRender();
+      });
+      failures = 0;
+    } catch (err) {
+      // The queue restored every shard the drain had not settled. Retry a few
+      // times with backoff; after that the next enqueue, owner change or
+      // device recovery drains again.
+      failures++;
+      console.error('[useInstancedShardDrain] drain failed; unsettled shards stay queued:', err);
+      if (failures <= 3 && hasPendingInstancedShards() && timer === undefined) timer = setTimeout(drain, 250 * 2 ** failures);
+    }
+  };
+  const later = () => { if (timer === undefined) timer = setTimeout(drain, 0); };
+  schedule.current = later;
+  const unsubscribe = subscribeInstancedShards((event) => {
+    if (event.kind === 'enqueued') later();
+  });
+  // Shards queued before the renderer was ready, or across a device recovery.
+  drain();
+  return () => {
+    if (schedule.current === later) schedule.current = null;
+    unsubscribe();
+    if (timer !== undefined) clearTimeout(timer);
+  };
 }

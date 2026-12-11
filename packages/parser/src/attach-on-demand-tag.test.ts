@@ -85,7 +85,7 @@ describe('attachOnDemandTag', () => {
     // source-backed reader would be slower and, on a store with no source
     // buffer, wrong.
     const { source, byId } = sourceOf([SENSOR]);
-    const entities = { getTag: () => 'from-the-column' };
+    const entities: { getTag(id: number): string } = { getTag: () => 'from-the-column' };
     attachOnDemandTag(entities, byId, source);
     expect(entities.getTag(100)).toBe('from-the-column');
   });

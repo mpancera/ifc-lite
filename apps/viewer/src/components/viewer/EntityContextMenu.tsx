@@ -6,8 +6,9 @@
  * Context menu for entity interactions
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useMemo, useState } from 'react';
-import { useViewerStore, resolveEntityRef, resolveGlobalId, toGlobalIdFromModels } from '@/store';
+import { Fragment, useCallback, useLayoutEffect, useRef, useMemo, useState } from 'react';
+import { useViewerStore, resolveEntityRef, toGlobalIdFromModels } from '@/store';
+import { hasUnboundedStreamingModel, UNBOUNDED_READ_ONLY_REASON } from '@/store/unboundedStreaming';
 import type { DuplicateDirection } from '@/store/slices/mutationSlice';
 import { useContextMutationAccess } from './useContextMutationAccess';
 import { effectiveTreeEntityName } from './hierarchy/effectiveTypeEntities';
@@ -22,9 +23,14 @@ import {
 import { useIfc } from '@/hooks/useIfc';
 import { toast } from '@/components/ui/toast';
 import { useTranslation } from '@/i18n';
+import { useCopyGlobalId } from './properties/useCopyValue';
 import {
-  ContextMenu, ContextMenuContent, ContextMenuSeparator, ContextMenuTrigger,
+  ContextMenu, ContextMenuContent, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger,
 } from '@/components/ui/context-menu';
+import { Blend, ChevronRight } from 'lucide-react';
+import {
+  ELEMENT_OPACITY_PERCENTS, resetElementOpacityFromStore, setElementOpacityFromStore, toggleElementTransparencyFromStore,
+} from '@/store/elementOpacity';
 import { CommandMenuItem, DuplicateItems, ExtensionContextItems } from './EntityContextMenuItems';
 import type { MutablePropertyView } from '@ifc-lite/mutations';
 import { effectiveContextType, sameEffectiveTypeIds } from './EntityContextMenu.effective-selection';
@@ -34,6 +40,7 @@ import { runSurfaceCommand } from './surface-command-run';
 
 export function EntityContextMenu() {
   const { t } = useTranslation();
+  const copyGlobalId = useCopyGlobalId();
   const contextMenu = useViewerStore((s) => s.contextMenu);
   const closeContextMenu = useViewerStore((s) => s.closeContextMenu);
   const hideEntity = useViewerStore((s) => s.hideEntity);
@@ -48,6 +55,7 @@ export function EntityContextMenu() {
   const focusReturnRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const [radixOpen, setRadixOpen] = useState(false);
+  if (!contextMenu.isOpen && radixOpen) setRadixOpen(false);
   const getMutationView = useViewerStore((s) => s.getMutationView);
   const mutationViewFor = useCallback((modelId: string): MutablePropertyView | null => {
     const view = getMutationView(modelId);
@@ -56,6 +64,7 @@ export function EntityContextMenu() {
       : view;
   }, [getMutationView]);
   const { ifcDataStore, models } = useIfc();
+  const unboundedStreaming = hasUnboundedStreamingModel(models);
 
   // Resolve contextMenu.entityId (globalId) to original expressId/model (IfcDataStore uses original expressIds, not globalIds).
   const { resolvedExpressId, activeDataStore, contextEntityRef } = useMemo(() => {
@@ -90,7 +99,6 @@ export function EntityContextMenu() {
   useLayoutEffect(() => {
     if (!contextMenu.isOpen) {
       wasOpenRef.current = false;
-      setRadixOpen(false);
       return;
     }
     if (!wasOpenRef.current) {
@@ -104,25 +112,6 @@ export function EntityContextMenu() {
       clientY: contextMenu.screenY,
     }));
   }, [contextMenu]);
-
-  // The pointer/keyboard outside dismissal belongs to Radix. Keep the scene
-  // movement guards: a wheel or viewport resize invalidates the anchor. A
-  // wheel over the menu itself (or its submenu) scrolls a menu capped to a
-  // short window, so it must not close it.
-  useEffect(() => {
-    if (!contextMenu.isOpen) return;
-    const handleDismiss = () => closeContextMenu();
-    const handleWheel = (event: WheelEvent) => {
-      if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
-      closeContextMenu();
-    };
-    window.addEventListener('resize', handleDismiss);
-    window.addEventListener('wheel', handleWheel, { passive: true });
-    return () => {
-      window.removeEventListener('resize', handleDismiss);
-      window.removeEventListener('wheel', handleWheel);
-    };
-  }, [contextMenu.isOpen, closeContextMenu]);
 
   // Frame like F/search do (#5597): drop the multi-selection `frameSelection` prefers; defer so Viewport's refs catch up.
   const handleFrameSelection = useCallback(() => {
@@ -216,6 +205,10 @@ export function EntityContextMenu() {
   // multi-selection keeps it as the seed set (like `handleSetBasket`);
   // outside it, replace the selection with just this entity, as a left-click would.
   const handleExportAnonymized = useCallback(() => {
+    if (hasUnboundedStreamingModel(useViewerStore.getState().models)) {
+      closeContextMenu();
+      return;
+    }
     const id = contextMenu.entityId;
     if (id !== null && !useViewerStore.getState().selectedEntityIds.has(id)) {
       setSelectedEntityIds([id]);
@@ -226,11 +219,10 @@ export function EntityContextMenu() {
 
   const handleCopyId = useCallback(() => {
     if (contextMenu.entityId !== null) {
-      const globalId = resolveGlobalId(contextMenu.entityId);
-      if (globalId) void navigator.clipboard.writeText(globalId);
+      copyGlobalId(contextMenu.entityId);
     }
     closeContextMenu();
-  }, [contextMenu.entityId, closeContextMenu]);
+  }, [contextMenu.entityId, closeContextMenu, copyGlobalId]);
 
   // Right-clicked entity's name and class for the header and toasts, read
   // through the session's mutation view so an element authored this session
@@ -287,13 +279,13 @@ export function EntityContextMenu() {
   }, [contextEntityRef, canEdit, entityType, contextMenu.entityId, removeEntity, hideEntity, setSelectedEntityId, closeContextMenu]);
 
   const contextItem = (id: SurfaceCommandId, action: () => void, options: {
-    title?: string; tone?: 'default' | 'destructive';
+    disabled?: boolean; title?: string; tone?: 'default' | 'destructive';
   } = {}) => {
     const command = surfaceCommand(id, 'context');
     const state = { canEditInSession: canEdit, contextEntityType: entityType };
     return <CommandMenuItem commandId={id} commandState={state}
       onClick={() => runSurfaceCommand(command, { surface: 'context', contextAction: action })}
-      {...options} disabled={!command.enabled(state)} />;
+      {...options} disabled={Boolean(options.disabled) || !command.enabled(state)} />;
   };
 
   return (
@@ -330,6 +322,22 @@ export function EntityContextMenu() {
 
           {contextItem('view:frame', handleFrameSelection)}
           {contextItem('vis:hide', handleHide)}
+          {/* #13179: inside the selection these act on all of it, else on this entity. */}
+          {contextItem('vis:transparent', () => { toggleElementTransparencyFromStore(contextMenu.entityId); closeContextMenu(); })}
+          <ContextMenuSub>
+            <ContextMenuSubTrigger data-command-disclosure="vis:opacity">
+              <Blend className="mr-2 h-4 w-4 text-muted-foreground" />
+              <span className="flex-1">{t('entityContextMenu.opacity')}</span>
+              <ChevronRight className="h-4 w-4" />
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent>
+              {ELEMENT_OPACITY_PERCENTS.map((percent) => <Fragment key={percent}>
+                {contextItem(`vis:opacity-${percent}`, () => { setElementOpacityFromStore(percent / 100, contextMenu.entityId); closeContextMenu(); })}
+              </Fragment>)}
+              <ContextMenuSeparator />
+              {contextItem('vis:reset-transparency', () => { resetElementOpacityFromStore(); closeContextMenu(); })}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
 
           <ContextMenuSeparator />
 
@@ -347,7 +355,10 @@ export function EntityContextMenu() {
           <ContextMenuSeparator />
 
           {contextItem('context:copy-global-id', handleCopyId)}
-          {contextItem('context:export-anonymized', handleExportAnonymized)}
+          {contextItem('context:export-anonymized', handleExportAnonymized, {
+            disabled: unboundedStreaming,
+            title: unboundedStreaming ? t(UNBOUNDED_READ_ONLY_REASON) : undefined,
+          })}
 
           {/* Keep denied actions visible with their reason; an editable view
               is created on demand when the menu opens in Edit mode. */}

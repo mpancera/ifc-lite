@@ -16,7 +16,7 @@
 import { describe, it, expect } from 'vitest';
 import { IfcTypeEnum } from '@ifc-lite/data';
 import { executeList } from './engine.js';
-import type { ListDataProvider, ListDefinition } from './types.js';
+import type { ListDataProvider, ListDefinition, PropertyCondition } from './types.js';
 
 type Group = { name: string; ifcType: string };
 
@@ -37,11 +37,15 @@ function createProvider(groups: Map<number, Group[]>): ListDataProvider {
 
 function rooms(
   columns: ListDefinition['columns'],
-  conditions: ListDefinition['conditions'] = [],
+  conditions: PropertyCondition[] = [],
 ): ListDefinition {
+  // Conditions are Rules `listCondition` rules now, AND-ed in one group.
+  const groups: ListDefinition['groups'] = conditions.length > 0
+    ? [{ combinator: 'AND', rules: conditions.map((c) => ({ kind: 'listCondition' as const, ...c })) }]
+    : [];
   return {
     id: 't', name: 'T', createdAt: 0, updatedAt: 0,
-    entityTypes: [IfcTypeEnum.IfcSpace], conditions, columns,
+    entityTypes: [IfcTypeEnum.IfcSpace], groups, columns,
   };
 }
 

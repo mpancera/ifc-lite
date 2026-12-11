@@ -1046,7 +1046,10 @@ describe('selection and visibility commands', () => {
     // above already catches both at runtime. handler.ts is a third guard for the
     // extra-protocol-key direction only, since it indexes TypeVisibility by the
     // key; dropping a key the store has compiles there fine.
-    expectTypeOf<(typeof TYPE_VISIBILITY_FLAG_KEYS)[number]>().toEqualTypeOf<keyof TypeVisibility>();
+    // Fork: the three optional space kinds (rooms / storeySpaces / parking) are
+    // viewer-only toggles under `spaces` and not part of the embed protocol.
+    expectTypeOf<(typeof TYPE_VISIBILITY_FLAG_KEYS)[number]>()
+      .toEqualTypeOf<Exclude<keyof TypeVisibility, 'rooms' | 'storeySpaces' | 'parking'>>();
   });
 
   it('SET_THEME forwards the theme', async () => {

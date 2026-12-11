@@ -66,6 +66,7 @@ import { validElementTags } from '@/lib/drawing/tag-persistence';
 import { getDefaultDrawing2DState } from './drawing2DSlice.js';
 import type { SectionConfig } from '@ifc-lite/drawing-2d';
 import { isManualProjectionDepth, isConstructionProjectionPreference } from '@/lib/drawing/projection-depth';
+import { safeStorageRemove } from '@/utils/safeStorage';
 
 /** The store fields this module persists/restores/clears, as a plain patch. */
 export type Drawing2DMarkupPatch = Pick<
@@ -226,7 +227,6 @@ function readEntryRaw(modelHash: string): unknown {
     if (!raw) return undefined;
     return JSON.parse(raw);
   } catch (err) {
-    // eslint-disable-next-line no-console
     console.warn(`[drawing2D] failed to read ${keyFor(modelHash)}`, err);
     return undefined;
   }
@@ -241,20 +241,15 @@ function writeEntryRaw(modelHash: string, entry: PersistedDrawing2DEntry): boole
   } catch (err) {
     // Quota exceeded / private mode — markup stays in memory but the
     // warning makes the failure debuggable, matching annotationsSlice.
-    // eslint-disable-next-line no-console
     console.warn(`[drawing2D] failed to persist to ${keyFor(modelHash)}`, err);
     return false;
   }
 }
 
 function removeEntryRaw(modelHash: string): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.removeItem(keyFor(modelHash));
-  } catch {
-    // Best-effort eviction; a failure here just means that entry lingers
-    // past MAX_ENTRIES until the next successful write, not data loss.
-  }
+  // Best-effort eviction; a failure here just means that entry lingers
+  // past MAX_ENTRIES until the next successful write, not data loss.
+  safeStorageRemove(keyFor(modelHash));
 }
 
 /**
@@ -293,7 +288,6 @@ export function loadDrawing2DEntry(
   const entry = readEntryRaw(modelHash);
   if (!isValidEntry(entry)) {
     if (entry !== undefined) {
-      // eslint-disable-next-line no-console
       console.warn(`[drawing2D] skipping malformed entry for model ${modelHash}`);
     }
     return null;

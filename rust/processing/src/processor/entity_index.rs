@@ -42,6 +42,20 @@ impl ProcessingIndex {
         decoder
     }
 
+    /// Every indexed span, in no particular order: for each id, the last
+    /// record declaring it (#7682).
+    pub(super) fn for_each_span(&self, mut f: impl FnMut((usize, usize))) {
+        match self {
+            Self::Hash(index) => index.spans.values().for_each(|&span| f(span)),
+            // Parallel columns: no binary search per id, as `lookup` would do.
+            Self::Columnar(index) => index.starts().iter().zip(index.lengths()).for_each(|(&start, &length)| {
+                let start = start as usize;
+                f((start, start.saturating_add(length as usize)));
+            }),
+            Self::Dense(index) => index.spans().for_each(f),
+        }
+    }
+
     pub(super) fn install(&self, decoder: &mut EntityDecoder<'_>) {
         match self {
             Self::Hash(index) => {
@@ -68,15 +82,14 @@ fn compact_eligible(content_len: usize) -> bool {
 }
 
 impl IndexBuilder {
-    pub(super) fn new(content_len: usize, build: bool) -> Self {
-        if build && compact_eligible(content_len) {
+    pub(super) fn new(content_len: usize) -> Self {
+        if compact_eligible(content_len) {
             // Reuse the old hash path's source-based capacity estimate as a
             // hard staging budget. Short duplicate-heavy records must not
             // retain one compact row per record indefinitely (#3921).
             Self::Compact { pages: Vec::new(), len: 0, max_rows: content_len / 50 }
         } else {
-            Self::Hash(FxHashMap::with_capacity_and_hasher(
-                if build { content_len / 50 } else { 0 }, Default::default()))
+            Self::Hash(FxHashMap::with_capacity_and_hasher(content_len / 50, Default::default()))
         }
     }
 
@@ -115,29 +128,44 @@ impl IndexBuilder {
                 // page as the contiguous sort input fills.
                 let mut rows = Vec::with_capacity(len);
                 for page in pages { rows.extend(page); }
-                // Scanner spans increase in file order. Sorting ties by start
-                // retains the last authored occurrence without a permutation
-                // array or a stable-sort scratch allocation.
-                rows.sort_unstable_by_key(|row| (row.0, row.1));
-                rows.dedup_by(|later, earlier| {
-                    if later.0 != earlier.0 { return false; }
-                    *earlier = *later;
-                    true
-                });
-                let mut ids = Vec::with_capacity(rows.len());
-                let mut starts = Vec::with_capacity(rows.len());
-                let mut lengths = Vec::with_capacity(rows.len());
-                for (id, start, length) in rows {
-                    ids.push(id); starts.push(start); lengths.push(length);
-                }
-                match DenseEntityIndex::try_from_columns(&ids, &starts, &lengths) {
-                    Some(index) => ProcessingIndex::Dense(Arc::new(index)),
-                    None => ProcessingIndex::Columnar(Arc::new(
-                        ColumnarEntityIndex::from_columns(&ids, &starts, &lengths)
-                            .expect("the three columns are pushed together above"))),
-                }
+                Self::finish_rows(rows)
             }
         }
+    }
+
+    #[inline(never)]
+    pub(super) fn finish_rows(mut rows: Vec<Row>) -> ProcessingIndex {
+        // Common case: STEP entity ids are already strictly ascending in file order.
+        if !rows.windows(2).all(|w| w[0].0 < w[1].0) {
+            // Scanner spans increase in file order. Sorting ties by start retains
+            // the last authored occurrence without a permutation array.
+            #[cfg(not(target_arch = "wasm32"))]
+            if rows.len() >= 16_384 && rayon::current_num_threads() > 1 {
+                use rayon::prelude::*;
+                rows.par_sort_unstable_by_key(|row| (row.0, row.1));
+            } else {
+                rows.sort_unstable_by_key(|row| (row.0, row.1));
+            }
+            #[cfg(target_arch = "wasm32")]
+            rows.sort_unstable_by_key(|row| (row.0, row.1));
+            rows.dedup_by(|later, earlier| {
+                if later.0 != earlier.0 { return false; }
+                *earlier = *later;
+                true
+            });
+        }
+        if let Some(index) = DenseEntityIndex::try_from_sorted_rows(&rows) {
+            return ProcessingIndex::Dense(Arc::new(index));
+        }
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut starts = Vec::with_capacity(rows.len());
+        let mut lengths = Vec::with_capacity(rows.len());
+        for (id, start, length) in rows {
+            ids.push(id); starts.push(start); lengths.push(length);
+        }
+        ProcessingIndex::Columnar(Arc::new(
+            ColumnarEntityIndex::from_owned_columns(ids, starts, lengths)
+                .expect("the three columns are pushed together above")))
     }
 }
 

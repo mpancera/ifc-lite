@@ -46,7 +46,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { ExtensionDockHost } from '@/components/extensions/ExtensionDockHost';
+import { DeferredExtensionDockHost } from '@/components/extensions/DeferredExtensionSlots';
 import { AddElementPanel } from '../AddElementPanel';
 import { IfcZonePanel } from '../IfcZonePanel';
 import {
@@ -336,7 +336,7 @@ export function SidebarPanelHost() {
           <div className="flex-1 min-h-0 overflow-hidden">
             {shown === 'properties' && renderPanelBody('properties', () => {})}
           </div>
-          <ExtensionDockHost slot="dock.right" className="max-h-[40%] border-t" />
+          <DeferredExtensionDockHost slot="dock.right" className="max-h-[40%] border-t" />
         </div>
       );
     }

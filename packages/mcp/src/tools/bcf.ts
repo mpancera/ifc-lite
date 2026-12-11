@@ -28,11 +28,15 @@ import type { Tool } from './types.js';
 import { fmtInt, okResult } from './util.js';
 import { ToolErrorCode, ToolExecutionError } from '../errors.js';
 import { resolveSafePath } from '../safe-path.js';
+import { DESTRUCTIVE, DESTRUCTIVE_NOT_IDEMPOTENT, EDIT, FILE_WRITE, READ_ONLY } from './annotations.js';
 
 // One project per server instance. We keep it on a module-level Map keyed by
 // session — for stdio that's exactly one entry; for HTTP each session gets
 // its own server, so this naturally scopes per-session.
 const projectStore = new WeakMap<object, BCFProject>();
+
+/** A blank author ('' or whitespace) names nobody, so the schema refuses it. */
+const NAMED_AUTHOR = { type: 'string', default: 'ifc-lite-mcp', pattern: '\\S' } as const;
 
 function getProject(scopeKey: object): BCFProject {
   let p = projectStore.get(scopeKey);
@@ -48,7 +52,7 @@ function findTopic(project: BCFProject, guid: string): BCFTopic | null {
 }
 
 const bcfTopicList: Tool = {
-  name: 'bcf_topic_list',
+  name: 'bcf_topic_list', title: 'List BCF topics', annotations: READ_ONLY,
   description: 'List BCF topics in this session, optionally filtered by status.',
   scope: 'read',
   inputSchema: {
@@ -76,7 +80,7 @@ const bcfTopicList: Tool = {
 };
 
 const bcfTopicCreate: Tool = {
-  name: 'bcf_topic_create',
+  name: 'bcf_topic_create', title: 'Create BCF topic', annotations: EDIT,
   description: 'Create a new BCF topic. Returns the GUID for follow-up calls.',
   scope: 'mutate',
   inputSchema: {
@@ -84,7 +88,7 @@ const bcfTopicCreate: Tool = {
     properties: {
       title: { type: 'string' },
       description: { type: 'string' },
-      author: { type: 'string', default: 'ifc-lite-mcp' },
+      author: NAMED_AUTHOR,
       type: { type: 'string', default: 'Issue' },
       status: { type: 'string', default: 'Open' },
       priority: { type: 'string' },
@@ -112,7 +116,7 @@ const bcfTopicCreate: Tool = {
 };
 
 const bcfTopicUpdate: Tool = {
-  name: 'bcf_topic_update',
+  name: 'bcf_topic_update', title: 'Update BCF topic', annotations: DESTRUCTIVE_NOT_IDEMPOTENT,
   description: 'Update topic fields or append a comment.',
   scope: 'mutate',
   inputSchema: {
@@ -122,7 +126,7 @@ const bcfTopicUpdate: Tool = {
       status: { type: 'string' },
       priority: { type: 'string' },
       comment: { type: 'string' },
-      modified_by: { type: 'string', default: 'ifc-lite-mcp' },
+      modified_by: NAMED_AUTHOR,
     },
     required: ['guid'],
     additionalProperties: false,
@@ -145,14 +149,14 @@ const bcfTopicUpdate: Tool = {
 };
 
 const bcfTopicClose: Tool = {
-  name: 'bcf_topic_close',
+  name: 'bcf_topic_close', title: 'Close BCF topic', annotations: DESTRUCTIVE,
   description: 'Mark a topic resolved (status="Closed").',
   scope: 'mutate',
   inputSchema: {
     type: 'object',
     properties: {
       guid: { type: 'string' },
-      modified_by: { type: 'string', default: 'ifc-lite-mcp' },
+      modified_by: NAMED_AUTHOR,
     },
     required: ['guid'],
     additionalProperties: false,
@@ -169,7 +173,7 @@ const bcfTopicClose: Tool = {
 };
 
 const bcfViewpointCreate: Tool = {
-  name: 'bcf_viewpoint_create',
+  name: 'bcf_viewpoint_create', title: 'Create BCF viewpoint', annotations: EDIT,
   description: 'Attach a viewpoint to a topic. Selection-only viewpoints work without camera state; camera/section require a viewer integration.',
   scope: 'mutate',
   inputSchema: {
@@ -198,7 +202,7 @@ const bcfViewpointCreate: Tool = {
 };
 
 const bcfExport: Tool = {
-  name: 'bcf_export',
+  name: 'bcf_export', title: 'Export BCF', annotations: FILE_WRITE,
   description: 'Export the in-memory BCF project as a .bcfzip file.',
   scope: 'export',
   inputSchema: {

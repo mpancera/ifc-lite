@@ -22,6 +22,12 @@ export interface ViewTransform {
   y: number;
   /** Pixels per drawing metre (direct mode) or per paper millimetre (sheet mode). */
   scale: number;
+  /**
+   * Fork: the plan view's display angle in radians, about the transform origin.
+   * Absent or 0 everywhere else. Markup is still stored in TRUE drawing
+   * coordinates: `toDrawing` undoes the angle before the scale.
+   */
+  rotation?: number;
 }
 
 /** Drawing metres to paper millimetres, as `resolveSheetTransform` returns it. */
@@ -34,7 +40,7 @@ export interface SheetPlacement {
 export interface DrawingViewMapping {
   toScreen(p: Point2D): Point2D;
   toDrawing(p: Point2D): Point2D;
-  /** Screen pixels per drawing metre. */
+  /** Screen pixels per drawing metre, as a magnitude: callers size radii, fonts and tolerances with it. */
   pxPerMetre: number;
   flip: { flipX: boolean; flipY: boolean };
 }
@@ -47,10 +53,32 @@ export function drawingViewMapping(transform: ViewTransform, axis: SectionAxis, 
   const tx = sheet ? sheet.translateX : 0;
   const ty = sheet ? sheet.translateY : 0;
   const s = transform.scale;
+  const rotation = transform.rotation ?? 0;
+  if (rotation !== 0) {
+    const c = Math.cos(rotation);
+    const sn = Math.sin(rotation);
+    return {
+      toScreen: (p) => {
+        const ux = (p.x * sx * k + tx) * s;
+        const uy = (p.y * sy * k + ty) * s;
+        return { x: ux * c - uy * sn + transform.x, y: ux * sn + uy * c + transform.y };
+      },
+      toDrawing: (p) => {
+        const dx = p.x - transform.x;
+        const dy = p.y - transform.y;
+        // Rotate back by -rotation, then undo scale, sheet placement and flips.
+        const ux = dx * c + dy * sn;
+        const uy = -dx * sn + dy * c;
+        return { x: ((ux / s - tx) / k) * sx, y: ((uy / s - ty) / k) * sy };
+      },
+      pxPerMetre: Math.abs(s * k),
+      flip,
+    };
+  }
   return {
     toScreen: (p) => ({ x: (p.x * sx * k + tx) * s + transform.x, y: (p.y * sy * k + ty) * s + transform.y }),
     toDrawing: (p) => ({ x: (((p.x - transform.x) / s - tx) / k) * sx, y: (((p.y - transform.y) / s - ty) / k) * sy }),
-    pxPerMetre: s * k,
+    pxPerMetre: Math.abs(s * k), // a sheet whose margins exceed the page resolves a negative scaleFactor
     flip,
   };
 }

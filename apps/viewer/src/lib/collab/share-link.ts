@@ -121,7 +121,6 @@ export async function releaseRoomClaim(roomId: string, adminToken: string): Prom
     });
     return res.ok;
   } catch (err) {
-    // eslint-disable-next-line no-console
     console.warn('[collab] releasing the unused room claim failed:', err);
     return false;
   }
@@ -175,7 +174,7 @@ export function parseRoleFromToken(token: string): CollabRole | null {
       }
     }
   } catch {
-    // not a decodable payload (e.g. opaque server token) — caller defaults
+    // swallow-ok: opaque server token is not a decodable payload; caller falls back to null
   }
   return null;
 }

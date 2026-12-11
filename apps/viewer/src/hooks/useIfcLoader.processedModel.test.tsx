@@ -23,9 +23,14 @@ import assert from 'node:assert/strict';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { GeometryProcessor } from '@ifc-lite/geometry';
+import type { Renderer } from '@ifc-lite/renderer';
 import { IfcServerClient, IfcServerError, type HealthResponse, type ParquetParseResponse, type ProcessedModelRef } from '@ifc-lite/server-client';
 import { useViewerStore } from '@/store';
+import { clearDirectSnapshotOwner, hasActiveDirectSnapshotOwner, registerDirectSnapshotOwner } from '@/components/viewer/sceneSnapshotOwnership.js';
+import { setGlobalRendererRef } from '@/lib/renderer-ref';
 import { waitFor } from '@/test/render.js';
+import { fixtureModel, fixtureModels } from '@/test/store-fixture.js';
+import { isModelLoadPending } from './modelLoadCanceller.js';
 import { deferred } from '@/test/race.js';
 import { propertyModelBuffer } from '../../../../packages/server-client/test/fixtures/property-model.js';
 const { useIfcLoader } = await import('./useIfcLoader.js');
@@ -54,6 +59,7 @@ const stored = (): ParquetParseResponse => ({
 let api: ReturnType<typeof useIfcLoader> | undefined;
 let root: Root, container: HTMLDivElement;
 let asked: unknown[], engineInits: number, uploads: number, servers: string[];
+let requestOptions: unknown[] = [];
 let restoreGpu: (() => void) | undefined;
 function Probe({ fromUrl = false }: { fromUrl?: boolean }) {
   api = useIfcLoader();
@@ -70,15 +76,15 @@ function loadStored(...[request, target, options]: Parameters<NonNullable<typeof
 }
 
 beforeEach(async () => {
-  asked = []; engineInits = 0; uploads = 0; servers = []; clearLoadReport();
+  asked = []; requestOptions = []; engineInits = 0; uploads = 0; servers = []; clearLoadReport();
   useViewerStore.getState().resetViewerState(); useViewerStore.getState().clearAllModels();
   useViewerStore.setState({ error: null, lastLoadRetry: null });
   mock.method(IfcServerClient.prototype, 'health', async () => ({ status: 'ok' }) as HealthResponse);
   mock.method(IfcServerClient.prototype, 'isParquetSupported', async () => true);
   // Records which server each request went to: the runtime URL must reach the client.
-  mock.method(IfcServerClient.prototype, 'parseParquet', async function (this: IfcServerClient, source: unknown) {
+  mock.method(IfcServerClient.prototype, 'parseParquet', async function (this: IfcServerClient, source: unknown, options?: unknown) {
     servers.push((this as unknown as { baseUrl: string }).baseUrl);
-    asked.push(source);
+    asked.push(source); requestOptions.push(options);
     return stored();
   });
   for (const upload of ['parse', 'parseParquetStream'] as const) {
@@ -89,6 +95,9 @@ beforeEach(async () => {
   root = createRoot(container);
 });
 afterEach(async () => {
+  // A failed load over an open scene reopens it once it settled (#12218): let that finish inside its own test.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await waitFor(() => !isModelLoadPending(), 'a scene restore started by this test has finished');
   useViewerStore.getState().activeLoadCanceller?.();
   await act(async () => root.unmount()); container.remove(); mock.restoreAll();
   restoreGpu?.(); restoreGpu = undefined;
@@ -106,6 +115,40 @@ it('opens a stored result from a loopback server explicitly configured for an HT
   await act(async () => { await loadStored({ ...processedModel, name: 'stored.ifc' }); });
   assert.deepEqual(servers, [url]);
   assert.equal(model()?.loadState, 'complete');
+});
+
+it('#12980 releases the open GPU snapshot after admitting a processed replacement, before resetting the outgoing model', async () => {
+  const oldModel = fixtureModel('existing');
+  useViewerStore.setState(fixtureModels(oldModel));
+  const transitions: string[] = [];
+  const scene = {
+    hasDirectSnapshot: () => true,
+    clearDirectSnapshot: () => {
+      assert.equal(useViewerStore.getState().models.get(oldModel.id), oldModel);
+      transitions.push('release GPU');
+    },
+    setColdGeometryProvider: () => { transitions.push('reset provider'); },
+  };
+  setGlobalRendererRef({ current: { getScene: () => scene, isReady: () => false, requestRender() {} } as unknown as Renderer });
+  const bounds = { min: { x: 0, y: 0, z: 0 }, max: { x: 2, y: 2, z: 2 } };
+  registerDirectSnapshotOwner({ modelId: oldModel.id, adoption: {}, typeToken: {}, fit: {
+    fitBounds: bounds, sceneBounds: bounds, orbitAnchorBounds: null,
+  } });
+  try {
+    await act(async () => { root.render(<Probe />); });
+    await act(async () => { await loadStored({ ...processedModel, name: 'stored.ifc' }, { kind: 'primary', modelId: 'replacement' }, {
+      beforePrimaryReset: () => {
+        assert.equal(hasActiveDirectSnapshotOwner(), true);
+        transitions.push('admit');
+      },
+    }); });
+    assert.deepEqual(transitions, ['admit', 'release GPU', 'reset provider']);
+    assert.equal(hasActiveDirectSnapshotOwner(), false);
+    assert.equal(model()?.loadState, 'complete');
+  } finally {
+    clearDirectSnapshotOwner({ keepGpu: true });
+    setGlobalRendererRef(null);
+  }
 });
 
 it('opens the stored result from the reference alone and publishes its properties', async () => {
@@ -202,10 +245,17 @@ it('retries decoder initialization and opens the same processed model (#10469)',
   assert.equal(engineInits, 0);
 });
 
+it('asks the one-shot route for shared batch buffers', async () => {
+  await act(async () => { root.render(<Probe />); });
+  await act(async () => { await loadStored({ ...processedModel, name: 'stored.ifc' }); });
+  assert.equal(model()?.loadState, 'complete');
+  assert.equal((requestOptions[0] as { sharedBuffers?: boolean } | undefined)?.sharedBuffers, true);
+});
+
 for (const bytes of [0, undefined, Number.NaN, '12'] as const) it(`a model of unknown size (${String(bytes)}) streams, since the streamed route works at any size`, async () => {
-  let streamed: unknown;
-  mock.method(IfcServerClient.prototype, 'parseParquetStream', async (source: unknown, onBatch: (batch: { meshes: ParquetParseResponse['meshes'] }) => void) => {
-    streamed = source;
+  let streamed: unknown, streamedOptions: { sharedBuffers?: boolean } | undefined;
+  mock.method(IfcServerClient.prototype, 'parseParquetStream', async (source: unknown, onBatch: (batch: { meshes: ParquetParseResponse['meshes'] }) => void, options?: { sharedBuffers?: boolean }) => {
+    streamed = source; streamedOptions = options;
     onBatch({ meshes: stored().meshes });
     const { meshes: _meshes, parquet_stats: _stats, data_model: _dataModel, ...rest } = stored();
     return rest;
@@ -213,6 +263,7 @@ for (const bytes of [0, undefined, Number.NaN, '12'] as const) it(`a model of un
   await act(async () => { root.render(<Probe />); });
   await act(async () => { await loadStored({ ...({ sha256, bytes } as ProcessedModelRef), name: 'stored.ifc' }); }); // '12' and NaN as a host calling from JS might
   assert.deepEqual(streamed, { sha256, bytes: 0 });
+  assert.equal(streamedOptions?.sharedBuffers, true, 'the viewer opts into shared batch buffers (server-client keeps owned buffers by default)');
   assert.deepEqual(asked, [], 'the one-shot route is not taken for an unknown size');
   assert.equal(model()?.loadState, 'complete');
   assert.equal(model()?.geometryResult?.meshes.length, 1);
@@ -222,55 +273,6 @@ for (const bytes of [0, undefined, Number.NaN, '12'] as const) it(`a model of un
   const recordedBytes: number = record.bytes;
   assert.equal(recordedBytes, 0);
   assert.equal(model()?.fileSize, 0, 'unknown, shown as N/A rather than as a size');
-});
-
-it('refuses a federated target, whose geometry the server replay cannot address', async () => {
-  await act(async () => { root.render(<Probe />); });
-  await act(async () => { await loadStored({ ...processedModel, name: 'stored.ifc' }, { kind: 'federated', modelId: 'second' }); });
-  assert.deepEqual(asked, []);
-  assert.match(useViewerStore.getState().error ?? '', /only be opened as the first model/);
-  assert.equal(useViewerStore.getState().lastLoadRetry, null);
-  assert.equal(useViewerStore.getState().models.size, 0);
-});
-
-it('federated processed refusal leaves an in-flight primary load in control (#10469)', async () => {
-  const release = deferred<ParquetParseResponse>();
-  const started = deferred();
-  mock.method(IfcServerClient.prototype, 'parseParquet', async () => {
-    started.resolve();
-    return release.promise;
-  });
-  await act(async () => { root.render(<Probe />); });
-  const initialLoad = loadStored({ ...processedModel, name: 'in-flight.ifc' });
-  await started.promise;
-  const initial = useViewerStore.getState();
-  const refusals: string[] = [];
-  const ownershipChanges: string[] = [];
-  const stop = useViewerStore.subscribe((state, prior) => {
-    if (state.activeLoadCanceller !== prior.activeLoadCanceller) ownershipChanges.push('canceller');
-    if (state.loadingFileName !== prior.loadingFileName) ownershipChanges.push('filename');
-    if (state.progress !== prior.progress) ownershipChanges.push('progress');
-  });
-  try {
-    await act(async () => {
-      await loadStored({ ...processedModel, name: 'stored.ifc' }, { kind: 'federated', modelId: 'refused' }, {
-        onLoadError: message => { refusals.push(message); },
-      });
-    });
-    const current = useViewerStore.getState();
-    assert.equal(refusals.length, 1);
-    assert.match(refusals[0], /only be opened as the first model/);
-    assert.equal(current.models.has('refused'), false);
-    assert.equal(current.loading, true);
-    assert.equal(current.activeLoadCanceller, initial.activeLoadCanceller);
-    assert.deepEqual(ownershipChanges, []);
-  } finally {
-    stop();
-    release.resolve(stored());
-    await act(async () => { await initialLoad; });
-  }
-  assert.equal(model()?.loadState, 'complete');
-  assert.equal(model()?.name, 'in-flight.ifc');
 });
 
 function stubWebGpu(): void {
@@ -527,3 +529,27 @@ for (const override of [undefined, '/host-processor']) {
     assert.deepEqual(servers, override ? [override, override] : ['/set-after-filing', '/changed-again']);
   });
 }
+
+// #12218 review: the single-model start view reported `failed` when a file the user opened replaced it.
+it('a processed start view replaced by a file the user opens is dropped, not failed', async () => {
+  stubWebGpu();
+  const { onStartView } = await import('@/lib/host-view/host-view-bridge');
+  const { buildTriangleGlb } = await import('@/test/triangle-glb.js');
+  const outcomes: unknown[] = [];
+  onStartView((outcome) => { outcomes.push(outcome); });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  mock.method(IfcServerClient.prototype, 'parseParquet', async () => { await held; return stored(); });
+  try {
+    openProcessedModel({ sha256, bytes: 7_000_000, name: 'From the host.ifc' }, undefined,
+      { version: 1, camera: { projection: 'perspective', position: [20, -10, 6], direction: [-1, 0.5, -0.2], up: [0, 0, 1], fieldOfView: 50 } });
+    await act(async () => { root.render(<Probe fromUrl />); });
+    await act(async () => { await waitFor(() => isModelLoadPending(), 'the processed load started'); });
+    await act(async () => { await api!.loadFile(new File([buildTriangleGlb(3)], 'mine.glb'), { kind: 'primary' }); release(); });
+    await act(async () => { await waitFor(() => outcomes.length > 0, 'the start view settled'); });
+    assert.deepEqual(outcomes, [{ state: 'dropped' }]);
+  } finally {
+    release();
+    onStartView(null);
+  }
+});

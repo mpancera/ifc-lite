@@ -14,7 +14,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { applyDxfPlacement } from './convert.js';
+import { applyDxfPlacement } from './types.js';
 import {
   describeSolvedScale, inverseDxfPlacement, solveDxfPlacement, type AlignmentPair,
 } from './align.js';

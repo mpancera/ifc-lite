@@ -455,13 +455,13 @@ function ViewDemo() {
 
   // Mirror the landing's theme into the embed so a light-mode visitor doesn't get a
   // black iframe popping out of the page. The embed treats anything other than
-  // 'dark' as light, so we only forward when we're definitely in dusk.
+  // 'dark' as light, so we only forward when we're definitely in dark.
   const [embedTheme, setEmbedTheme] = useState(() =>
-    typeof document !== "undefined" && document.documentElement.dataset.theme === "dusk" ? "dark" : "light"
+    typeof document !== "undefined" && document.documentElement.dataset.theme === "dark" ? "dark" : "light"
   );
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const sync = () => setEmbedTheme(document.documentElement.dataset.theme === "dusk" ? "dark" : "light");
+    const sync = () => setEmbedTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
     sync();
     const mo = new MutationObserver(sync);
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
@@ -1500,8 +1500,8 @@ const BENCH_MODELS = [
 <!-- END GENERATED: landing-bench --> */
 
 const BENCH_ENGINES = [
-  { key: "ifclite_n", name: "ifc-lite", sub: "native, 10 threads", primary: true, shade: "deep" },
-  { key: "ifclite_w", name: "ifc-lite", sub: "WASM, 1 thread",     primary: true, shade: "light" },
+  { key: "ifclite_n", name: "IFClite", sub: "native, 10 threads", primary: true, shade: "deep" },
+  { key: "ifclite_w", name: "IFClite", sub: "WASM, 1 thread",     primary: true, shade: "light" },
   { key: "webifc",    name: "web-ifc 0.0.77",  sub: "WASM, 1 thread" },
   { key: "iosmax",    name: "IfcOpenShell", sub: "native, multi-thread" },
 ];

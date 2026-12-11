@@ -31,6 +31,7 @@ import './harden-dom-mutations';
 // takes a local-agent pairing link's one-time code out of the address bar
 // (#9523). Imports nothing; see lib/agent-bridge/pairing-fragment.ts.
 import './lib/agent-bridge/pairing-fragment.boot';
+import './registry-launch-location';
 // Before react-dom too: under ?perfTrace=1, switches the #6957 counters on
 // before the store and renderer exist, and counts React commits.
 import './lib/perf/reactCommits';
@@ -42,33 +43,46 @@ import { App } from './App';
 import { useViewerStore } from './store';
 import './index.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
-// Wire the placement-edit helpers' parser-backed source reader. Pure
-// side-effect import; keeps `@ifc-lite/parser` out of placement-edit
-// itself so its overlay-path logic stays unit-testable.
-import './lib/placement-edit.boot';
 // Discover contributed `i18n/locales/<tag>.ts` catalogues; `startLocales` activates the
 // negotiated one at mount (Settings choice, host locale, browser languages; English default).
 import { startLocales } from './i18n/locales.boot';
 import { installWasmVersionSkewRecovery } from './lib/wasm-version-skew';
-import { installChunkVersionSkewRecovery } from './lib/chunk-version-skew';
+import { importOptionalChunk, installChunkVersionSkewRecovery } from './lib/chunk-version-skew';
 import { scheduleWasmPrewarm, scheduleFastPath } from './lib/wasm-prewarm';
 import { initializeUserContent } from './lib/storage/content-boot';
 import type { FileSourceProviderFactory } from './services/sources/source-host';
 // After the pairing-fragment strip, like every module that may report (pairing-fragment.boot.test.ts).
 import './lib/analytics';
 import { applyRuntimeConfig } from './lib/features/runtime-start';
+import { isFeatureEnabled } from './lib/features';
+import { setPhotorealProject } from './lib/photoreal/photoreal-settings-store';
 import {
   applyProcessingConfig,
+  effectiveFederation,
   type FiledProcessedModelRequest,
   type OpenProcessedModelOptions,
   type ProcessedModelRequest,
 } from './lib/processed-model';
 import { linkIconFont } from './lib/features/icon-font';
 import type { ViewerRuntimeConfig } from './lib/features/runtime-config';
+import { onClashRunComplete, type ClashRunCompleteListener, type ClashRunListenerOptions } from './lib/clash/host-run-listeners';
+import { applyView, captureView, onViewSaved, type HostViewApplyReport, type HostViewSavedListener } from './lib/host-view/host-view-bridge';
+import type { HostSavedView } from './lib/host-view/host-view';
+import { onClashDecision, type ClashDecisionInput, type ClashDecisionListener } from './lib/clash/host-decisions';
+import { applyClashDecisions } from './lib/clash/host-decisions-apply';
 
 export type { FileSourceProviderFactory } from './services/sources/source-host';
 export type { ViewerRuntimeConfig } from './lib/features/runtime-config';
 export type { OpenProcessedModelOptions, ProcessedModelRequest } from './lib/processed-model';
+export type {
+  ClashRunCompleteEvent,
+  ClashRunCompleteListener,
+  ClashRunHostSlot,
+  ClashRunListenerOptions,
+} from './lib/clash/host-run-listeners';
+export type { HostSavedView, HostViewCamera, HostViewElement, HostViewPlane, HostViewVec3 } from './lib/host-view/host-view';
+export type { HostViewApplyReport, HostViewSavedEvent, HostViewSavedListener } from './lib/host-view/host-view-bridge';
+export type { ClashDecisionEvent, ClashDecisionInput, ClashDecisionListener } from './lib/clash/host-decisions';
 
 export interface ViewerBootstrapOptions {
   /**
@@ -102,6 +116,38 @@ export interface ViewerHandle {
   openProcessedModel(model: ProcessedModelRequest, options?: OpenProcessedModelOptions): void;
   /** Change the default processing server for subsequent requests, including enabled uploads. */
   setProcessingServerUrl(url: string): void;
+  /**
+   * Receive every completed clash run as a `ClashRunDocument` (labelled
+   * `browser-submitted`), e.g. to store it per coordination round. Off until
+   * called; returns the unsubscribe. The viewer sends nothing anywhere itself.
+   */
+  onClashRunComplete(listener: ClashRunCompleteListener, options?: ClashRunListenerOptions): () => void;
+  /**
+   * Receive each review decision the user makes on a clash (open, resolved,
+   * accepted, ignored), matched to the findings of the latest run document
+   * delivered with the same `options` object as `onClashRunComplete`.
+   * Returns the unsubscribe.
+   */
+  onClashDecision(listener: ClashDecisionListener, options?: ClashRunListenerOptions): () => void;
+  /**
+   * Show decisions the host stored, by `legacyKey`, without echoing them to `onClashDecision`.
+   * All or nothing: throws, naming each malformed entry, and writes none when any is malformed.
+   * Returns how many were written.
+   */
+  applyClashDecisions(decisions: readonly ClashDecisionInput[]): number;
+  /**
+   * Show a saved view: camera, visible models, hidden and isolated elements,
+   * section. Rejects on a malformed view or before the renderer is mounted.
+   * To open at a view, name it in the configuration (`open.view`) instead.
+   */
+  applyView(view: HostSavedView): Promise<HostViewApplyReport>;
+  /** The current view, in the shape `applyView` and `open.view` accept. */
+  captureView(): Promise<HostSavedView>;
+  /**
+   * Receive the view each time the user chooses "Save view". The action is
+   * offered only while a listener is registered; returns the unsubscribe.
+   */
+  onViewSaved(listener: HostViewSavedListener): () => void;
 }
 
 let prepared = false;
@@ -137,9 +183,18 @@ export function mountViewer(container: HTMLElement, options: ViewerBootstrapOpti
   prepareViewer();
   // The feature set and analytics, then the locale, before anything renders.
   const config = applyRuntimeConfig(options.config);
+  if (isFeatureEnabled('view.render')) {
+    setPhotorealProject(useViewerStore.getState().models.values());
+    useViewerStore.subscribe((state, previous) => {
+      if (state.models !== previous.models) setPhotorealProject(state.models.values());
+    });
+  }
   void startLocales(config?.locale);
   // The processing server and a start model; the viewer's autoload takes the request once it mounts.
-  const handle = applyProcessingConfig(config, options.processedModel);
+  const handle: ViewerHandle = { ...applyProcessingConfig(config, options.processedModel), onClashRunComplete, onClashDecision, applyClashDecisions, applyView, captureView, onViewSaved };
+  // A stock build embedded by a host: the same calls as window messages (lib/host-bridge), only when configured.
+  const host = config?.host;
+  if (host) void import('./lib/host-bridge/post-message-bridge').then(({ startHostBridge }) => startHostBridge(host, handle, effectiveFederation(config, options.processedModel), (id) => useViewerStore.getState().models.get(id)?.processedModel?.sha256 ?? null), (error: unknown) => console.error('[host bridge] not started', error));
   // Pull the engine binary down before a local pick, once the start model is known.
   scheduleWasmPrewarm();
   // The model tree's icon font, a third-party request; viewer only (the embed has no tree).
@@ -166,12 +221,24 @@ export function mountViewer(container: HTMLElement, options: ViewerBootstrapOpti
     import('./lib/a2ui/demo').then((m) => m.armA2uiDemo(useViewerStore), (error: unknown) => console.warn('[a2ui] demo unavailable', error));
   }
 
-  // Decode the schema tables a first interaction reads once a load has
-  // settled and the page is idle (lib/schema-tables/warm-schema-tables.ts).
-  // Loaded on demand so it adds nothing to the startup graph; it does nothing
-  // until a model has loaded.
-  void import('./lib/schema-tables/warm-schema-tables').then(({ startSchemaTableWarm }) => { startSchemaTableWarm(); })
-    .catch((err: unknown) => { console.warn('[schema-table warm] not started:', err); });
+  // Wait for a model before downloading the idle schema warmer and its tables.
+  const startSchemaWarm = ({ loading, geometryStreamingActive, models, ifcDataStore }: ReturnType<typeof useViewerStore.getState>) => {
+    if (loading || geometryStreamingActive || (models.size === 0 && !ifcDataStore)) return;
+    unsubscribeSchemaWarm();
+    void import('./lib/schema-tables/warm-schema-tables').then(({ startSchemaTableWarm }) => { startSchemaTableWarm(); })
+      .catch((err: unknown) => { console.warn('[schema-table warm] not started:', err); });
+  };
+  const unsubscribeSchemaWarm = useViewerStore.subscribe(startSchemaWarm);
+  startSchemaWarm(useViewerStore.getState());
+
+  const scheduleOfflineBoot = () => {
+    void importOptionalChunk(async () => {
+      const { startOfflineAndOpfsBoot } = await import('./lib/offline-opfs-boot');
+      startOfflineAndOpfsBoot();
+    }, (err) => { console.warn('[offline-opfs-boot] skipped:', err); });
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(scheduleOfflineBoot, { timeout: 1500 });
+  else setTimeout(scheduleOfflineBoot, 0);
 
   return handle;
 }

@@ -398,7 +398,7 @@ export async function setCached(
       } catch (err) {
         // Synchronous throw from put() (e.g. DataCloneError on an unclonable value).
         console.warn('[IFC Cache] Cache put threw; skipping cache write', err);
-        try { tx.abort(); } catch { /* already inactive */ }
+        try { tx.abort(); } catch { /* swallow-ok: IndexedDB transaction already inactive */ }
         done();
       }
     });
@@ -454,16 +454,16 @@ export async function deleteCached(key: string): Promise<void> {
  * Clear all cached models
  */
 export async function clearCache(): Promise<void> {
+  if (typeof navigator !== 'undefined' && typeof navigator.storage?.getDirectory === 'function') {
+    await import('./opfs-cache/opfs-store.js').then((m) => m.clearOpfsSnapshotCache())
+      .catch((err: unknown) => { console.warn('[IFC Cache] Failed to clear OPFS snapshot cache:', err); });
+  }
   try {
     const tx = await beginTransaction('readwrite');
-    return await new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const store = tx.objectStore(STORE_NAME);
       const request = store.clear();
-
-      request.onsuccess = () => {
-        resolve();
-      };
-
+      request.onsuccess = () => resolve();
       request.onerror = () => reject(request.error);
     });
   } catch (err) {
@@ -547,7 +547,7 @@ export async function putSceneSnapshot(key: string, write: SceneSnapshotWrite, s
 /** Remove a snapshot that hydration refused, keeping the entry. Same write check as {@link putSceneSnapshot}. */
 export async function clearSceneSnapshot(key: string, write: SceneSnapshotWrite): Promise<boolean> {
   try {
-    return await updateEntryOfWrite(key, write, ({ sceneSnapshot, sceneSnapshotKey, ...entry }) => (sceneSnapshot ? entry : null));
+    return await updateEntryOfWrite(key, write, ({ sceneSnapshot, sceneSnapshotKey: _sceneSnapshotKey, ...entry }) => (sceneSnapshot ? entry : null));
   } catch (err) {
     console.warn('[IFC Cache] Scene snapshot removal failed:', err);
     return false;

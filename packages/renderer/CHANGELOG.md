@@ -1,5 +1,197 @@
 # @ifc-lite/renderer
 
+## 9.0.0
+
+### Major Changes
+
+- [#12759](https://github.com/LTplus-AG/ifc-lite/pull/12759) [`c3da06e`](https://github.com/LTplus-AG/ifc-lite/commit/c3da06e7ec70bb257ce966855afdf7419fe93ded) Thanks [@louistrue](https://github.com/louistrue)! - Compact-geometry loads now write the warm-reopen cache. They write the scene snapshot under the rules every snapshot follows, such as an untextured scene with a zero model translation. One of those rules, that the stream put meshes into buckets, is one a compact load can fail: an all-paged load puts none there. One rule is new: the compact pages must have settled by the finalize. A reopen draws the meshes the cold load kept on compact pages from compact pages again, without decoding them to f32; meshes the cold load moved into buckets come back in the snapshot's bucket batches, as before.
+  
+  - `@ifc-lite/cache` format v29: a geometry chunk that holds a compact mesh carries the new `GeometryChunkFlags.CompactRows` and stores each compact mesh as its GPU records (12-byte quantized vertices and u16 indices), read back as a compact mesh. Every other chunk is laid out as in v28. The viewer's cache key carries the format version, so it never opens an older entry and caches a fresh v29 one; this release does not make `BinaryCacheReader` refuse older formats.
+  - `@ifc-lite/renderer`: a finished-scene snapshot can now be captured from a scene that draws compact pages. Beyond the existing capture conditions, which include bucket pieces from the stream, nothing may still be queued for or leaving the pages at the finalize. It holds the bucket batches only. A hydrating reopen queues its compact meshes for pages again, keeping the verdicts the cold load reached.
+  - `@ifc-lite/renderer` (breaking): `SceneSnapshot` has a new required `paged` field and `SceneSnapshotBatch` a new required `pieceIndexCounts` field, and the snapshot format moves to revision 4. Hydration now matches the reopen's meshes to the snapshot by structure, not just by count: compact meshes by their sorted `[expressId, vertexCount, indexCount]`, and bucket pieces by entity at each position plus each piece's index count. It refuses on any mismatch. Contents are not compared, so a caller must hydrate a snapshot only with the meshes it was captured from. The viewer does: it attaches a snapshot only to the cache write it was captured with (compare-and-set on that write's `createdAt` and `fullSourceHash`), and a reopen decodes its meshes from that same record. Older snapshots are refused, and a reopen of one falls back to the mesh cache.
+    Migration: code that builds a `SceneSnapshot` itself adds `paged` (sorted `[expressId, vertexCount, indexCount]` triples of the compact meshes left on pages; `new Uint32Array(0)` when there are none) and, per batch, `pieceIndexCounts` (each piece's index count, parallel to `expressIds`). Snapshots captured by `Scene` already carry both.
+  - `@ifc-lite/viewer`: a compact load is cacheable and keyed apart (`-cg`), so a load with compact geometry off never reads its entry.
+  - `@ifc-lite/viewer`: after a scene-snapshot reopen, Home frames the box the original load framed (type-hidden elements left out) instead of the full scene box, so it matches a fresh load.
+  - `@ifc-lite/geometry/compact`: `compactDecodedArrays(mesh)` reports the f32 arrays a compact shell has decoded and keeps, without decoding it, so a memory budget can count them.
+
+- [#12679](https://github.com/LTplus-AG/ifc-lite/pull/12679) [`769504d`](https://github.com/LTplus-AG/ifc-lite/commit/769504d3a3157f4ebb1bb45b24efe1a4de5a9e5f) Thanks [@louistrue](https://github.com/louistrue)! - The renderer skips meshes with invalid placed origins and warns once per append. A placed origin is the mesh origin after model translation. The warning covers NaN, infinite, and out-of-float32-range origin coordinates. Other meshes in the same append or streamed chunk still draw. Frame selection rejects out-of-range bounding-box centre frames, and model bounds exclude meshes with invalid placed origins.
+  
+  This changes frame admission for callers of `Scene.appendToBatches`: an invalid placed origin is refused even when local vertices offset it enough to yield a finite alternate frame.
+
+### Minor Changes
+
+- [#12880](https://github.com/LTplus-AG/ifc-lite/pull/12880) [`ddb092c`](https://github.com/LTplus-AG/ifc-lite/commit/ddb092c3522ea7186f8e64d0b35df4dd8c9ef668) Thanks [@louistrue](https://github.com/louistrue)! - `SceneContents` exposes `getMeshDataPieceList(expressId)`: the pieces stored under an entity, with a colour-merged batch listed whole rather than extracted. Render mode reads piece types through it, so hiding an element no longer copies geometry out of a merged batch just to read its type.
+
+### Patch Changes
+
+- [#12904](https://github.com/LTplus-AG/ifc-lite/pull/12904) [`08508c9`](https://github.com/LTplus-AG/ifc-lite/commit/08508c981a3bcb5085a52b93ef8824f510cc3d05) Thanks [@louistrue](https://github.com/louistrue)! - A compact scene now settles when its owed page trim loses its queued meshes, either to a removal or to a bucket upload that threw. `hasQueuedMeshes()` reports the owed trim so the viewer's drain loop pays it, the way an upload would have: it waits for the pipeline probe while pages exist, and an owed judgment of f32 writes still runs on pages already trimmed. Before, the obligation stayed set and finished-scene snapshots were refused until the scene was reset or new compact work arrived.
+
+- [#12774](https://github.com/LTplus-AG/ifc-lite/pull/12774) [`99c2023`](https://github.com/LTplus-AG/ifc-lite/commit/99c2023b4d0ce38d07cfe36c570b4b26cf6dca6d) Thanks [@louistrue](https://github.com/louistrue)! - Sun shadows no longer change when the camera orbits or zooms. The shadow map keeps one stable fit: anchored on the model, limited to a few fixed zoom levels, snapped to whole texels, and used both while moving and at rest. Its camera window is now clipped against the model conservatively, so visible receivers no longer fall outside the map and render lit. Shadowed frames draw full detail instead of simplified LOD geometry, which had shaded ragged acne and spikes against the full-detail shadow map. Receiver bias now follows the texel size, faces turned away from the sun no longer sample through thin slabs, and the edge filter no longer crawls with the screen.
+  
+  Simplified (LOD1) geometry no longer shades roofs and slabs dark from above. Clustering moves a face's corners onto vertices of other faces, so its vertex normals could point the wrong way; LOD1 draws now orient faces toward the eye. The manual time-of-day sun (models without a site) now crosses the south at noon, matching the georeferenced study, instead of the north.
+- Updated dependencies [[`c3da06e`](https://github.com/LTplus-AG/ifc-lite/commit/c3da06e7ec70bb257ce966855afdf7419fe93ded), [`aaf26a4`](https://github.com/LTplus-AG/ifc-lite/commit/aaf26a4ce266a007b436ea52d4272e2b32ca34db), [`c286451`](https://github.com/LTplus-AG/ifc-lite/commit/c286451bff3d40af45a54409a4207beed4c2bc3a)]:
+  - @ifc-lite/geometry@10.1.0
+
+## 8.1.0
+
+### Minor Changes
+
+- [#12400](https://github.com/LTplus-AG/ifc-lite/pull/12400) [`69ff56a`](https://github.com/LTplus-AG/ifc-lite/commit/69ff56a752561400395e9c5a1734511b6ba3df4f) Thanks [@louistrue](https://github.com/louistrue)! - Expose a lazy CPU mesh iterator so viewer consumers can schedule geometry collection and instanced mesh materialization across multiple main-thread tasks.
+
+- [#12446](https://github.com/LTplus-AG/ifc-lite/pull/12446) [`55b2b1a`](https://github.com/LTplus-AG/ifc-lite/commit/55b2b1ae180aaaa55e5675deacf3291c351841c9) Thanks [@louistrue](https://github.com/louistrue)! - Add an opt-in floating-point raster scene target and SDR resolve via the `rasterHdr` constructor option.
+
+### Patch Changes
+
+- [#12492](https://github.com/LTplus-AG/ifc-lite/pull/12492) [`c49ed65`](https://github.com/LTplus-AG/ifc-lite/commit/c49ed65ce055038f6af92dd4f7333965bdb83a0d) Thanks [@louistrue](https://github.com/louistrue)! - Keep click and marquee picking available when an instanced occurrence lies outside the renderer's supported source-coordinate range.
+
+- [#12388](https://github.com/LTplus-AG/ifc-lite/pull/12388) [`42990b9`](https://github.com/LTplus-AG/ifc-lite/commit/42990b9d626dac88a31e50422190f04358681b17) Thanks [@louistrue](https://github.com/louistrue)! - `Scene.isGeometryDataReleased()` stays true while a released scene waits for
+  its device-recovery rebuild, as long as the scene holds no CPU geometry.
+  Queued CPU geometry can make it return false. A failed attempt's reset, or a
+  reshape between attempts, cleared the flag, so the scene read as holding CPU
+  geometry it did not have.
+
+- [#12713](https://github.com/LTplus-AG/ifc-lite/pull/12713) [`12ede56`](https://github.com/LTplus-AG/ifc-lite/commit/12ede56f30911bc6400fa1d4e74416b2217f04be) Thanks [@louistrue](https://github.com/louistrue)! - Moving geometry no longer leaves a bucket that cannot be rebuilt. An element move or rotation now routes the moved mesh again when its bucket's f32 frame no longer holds it, and a model placement moves its buckets' routing frames with it. Before, the next rebuild could find no frame holding every member and threw "Unable to resolve a topology-safe GPU frame for mesh geometry".
+- Updated dependencies [[`ec8c968`](https://github.com/LTplus-AG/ifc-lite/commit/ec8c968baeb3940eef9ed2af3ac060c7cb286ca7), [`899f3d3`](https://github.com/LTplus-AG/ifc-lite/commit/899f3d3e7c5c2c4594972a13dcf199bcf654d767), [`2611bea`](https://github.com/LTplus-AG/ifc-lite/commit/2611bea37407cc2bdff9365e888d8d857df43632)]:
+  - @ifc-lite/geometry@10.0.0
+  - @ifc-lite/spatial@1.16.2
+
+## 8.0.1
+
+### Patch Changes
+
+- [#12284](https://github.com/LTplus-AG/ifc-lite/pull/12284) [`37b1b19`](https://github.com/LTplus-AG/ifc-lite/commit/37b1b19008d5d8bc7c5d9b960278f685610705f1) Thanks [@louistrue](https://github.com/louistrue)! - `@ifc-lite/data` now exports the one way to yield to the event loop:
+  `yieldForPaint()` (a `setTimeout(0)` timer while the tab is visible or there
+  is no document, `yieldToTask` while hidden), `yieldToEventLoop()`
+  (`scheduler.yield()` where available, else a MessageChannel task or the
+  fallback passed in), `yieldToTask()` (a MessageChannel task
+  that lets queued React renders run first) and `yieldToTimer()` (a plain
+  `setTimeout(0)`, for steps that must run after a queued timer). The local
+  copies and inline `setTimeout(0)` yields across these packages now call them.
+  
+  Yields that used `setTimeout(0)` and now call `yieldForPaint` behave as before
+  in a visible tab, in Node and in workers, but no longer slow to one yield per
+  second in a hidden tab. The clash kernel and the viewer's model-open check keep
+  a plain timer (`yieldToTimer`) because they depend on timer order, so their
+  hidden-tab pace is unchanged. The native geometry stream and
+  `buildSpatialIndexAsync` keep their exact previous yields (the stream still
+  falls back to a timer where `scheduler.yield` is missing, as in WebKit Tauri
+  shells). The native Tauri bridge no longer leaks a MessagePort per yield.
+  `@ifc-lite/rules`' `yieldToEventLoop` export is now a re-export of the shared
+  helper; in Node it uses a MessageChannel instead of `setImmediate`.
+
+- [#12210](https://github.com/LTplus-AG/ifc-lite/pull/12210) [`8dc74db`](https://github.com/LTplus-AG/ifc-lite/commit/8dc74db949f8f0f499a5624caa7104e856daa763) Thanks [@louistrue](https://github.com/louistrue)! - Released-scene device recovery now reads the instanced membership to restore after the replacement GPU device initializes, so a template removal or reshape in that window is applied and a removed model is no longer restaged. A `clear()` in that window fails the attempt. A `clear()` while the recovery module loads now re-checks whether the scene is still released, so the backing is no longer replayed onto the new content.
+
+- [#12259](https://github.com/LTplus-AG/ifc-lite/pull/12259) [`1f1c5fe`](https://github.com/LTplus-AG/ifc-lite/commit/1f1c5fe54cb1456d2c82e221185182ad2bb353ea) Thanks [@louistrue](https://github.com/louistrue)! - Released-scene device recovery ([#10264](https://github.com/LTplus-AG/ifc-lite/issues/10264)) fixes, deferred from [#12210](https://github.com/LTplus-AG/ifc-lite/issues/12210):
+  
+  - A retry after a failed attempt no longer reports `ok` with nothing drawn. The failed attempt's reset left the scene with no CPU geometry, so the retry took the ordinary restore on an empty scene. Until a recovery succeeds or `clear()` brings new content, the scene now reports `cpu-geometry-released`: the retry rebuilds through the registered `ReleasedSceneRebuild`, or is refused without one.
+  - A successful released recovery whose rebuild replayed no flat geometry (instancing only) leaves the scene released. It used to be marked as holding CPU geometry, so the next loss took the ordinary restore of vertex-less templates.
+  - Instanced templates added while the replacement device initializes are passed to the rebuild in `instancedModelIndices` instead of being dropped by the reset.
+  - With GPU-driven instancing, a released recovery now frees the restaged templates' CPU arrays in the instance pool too, as `releaseGeometryData()` does.
+
+- [#12188](https://github.com/LTplus-AG/ifc-lite/pull/12188) [`049e59f`](https://github.com/LTplus-AG/ifc-lite/commit/049e59f01dfbba85e56e0f52dcc9ae009e4ad6c6) Thanks [@louistrue](https://github.com/louistrue)! - Gaussian splats are now sorted back to front by distance from the camera, as KHR_gaussian_splatting's `cameraDistance` sorting method specifies. They were sorted by projected depth, which orders splats near the edge of a wide field of view differently.
+- Updated dependencies [[`1266f4d`](https://github.com/LTplus-AG/ifc-lite/commit/1266f4dbd392ba7a5f374d3ae6d2c82497fe37a6), [`37b1b19`](https://github.com/LTplus-AG/ifc-lite/commit/37b1b19008d5d8bc7c5d9b960278f685610705f1)]:
+  - @ifc-lite/geometry@9.1.0
+  - @ifc-lite/data@7.2.0
+  - @ifc-lite/spatial@1.16.1
+
+## 8.0.0
+
+### Major Changes
+
+- [#12072](https://github.com/LTplus-AG/ifc-lite/pull/12072) [`57393d7`](https://github.com/LTplus-AG/ifc-lite/commit/57393d7f5f8397006a22a073bedbbbc3857d2cb6) Thanks [@louistrue](https://github.com/louistrue)! - The flat-batch draw stream is no longer optional: every renderer draws its plain opaque whole batches through the stream once the batch set has settled, and selection and hover highlights always find their batches through the entity -> batch index. The per-batch loop still draws everything while a load streams in or the batch set is changing, while the stream's pipelines compile, and every flat batch the stream does not take (partly hidden, X-Ray, transparent, colour overrides that turn a batch transparent, u16 compact pages, evicted batches, and batches outside the eye envelope). Instanced and textured geometry has its own passes, as before.
+  
+  Breaking: `DrawStreamConfig` loses `stream` and `hlIndex`, and `DRAW_STREAM_CONFIG_KEYS` and `resolveDrawStreamConfig` no longer accept them. `Renderer.setDrawStreamConfig` now only tunes the stream (render bundles, settle delay, node cell, shared arenas, far-field HLOD, frame budget); arenas and HLOD stay off by default. A host that passed `{ stream: true }` can drop the call.
+  
+  Viewer: the `drawStream` perf flag is gone, with its `perf-draw-stream` PostHog binding, the `m6.stream` URL param, the `__IFC_LITE_M6__` global and the `drawStream` telemetry arm. The ramp was at 100%, so sessions that got its value already drew this way. Sessions that got no value from PostHog (analytics opted out, flags not yet loaded when the renderer started, or a build without a PostHog key) drew through the per-batch loop and now get the stream too. There is no runtime switch back to the per-batch loop: `?m6.stream=0` is ignored, and a rollback is a revert. The `m6.<key>` URL params for the remaining keys (`m6.arena=1`, `m6.hlod=1`, ...) and the `perf.huge` umbrella still tune it.
+
+### Patch Changes
+
+- [#12073](https://github.com/LTplus-AG/ifc-lite/pull/12073) [`ce212fb`](https://github.com/LTplus-AG/ifc-lite/commit/ce212fb4ee11c73e114ff506803f1279c241b255) Thanks [@louistrue](https://github.com/louistrue)! - Compact geometry (`?compactGeom`) no longer depends on when the quantized pipeline probe resolves. A mesh the 1 mm lattice would crumple is now routed to its own f32 bucket while the probe is still pending, as it is after the probe, so a first load (whose probe usually resolves mid-stream) builds the same buckets as a reopen and its compact pages stay paged instead of being decoded beside those meshes. After a GPU device loss, compact pages that a stream end had already judged come back with that judgment: an edit since (a recolour, a move) no longer decodes the rest of its group on the new device.
+  
+  Viewer: a reopen no longer keeps the previous model in memory after a GPU device recovery (the instanced-shard drain's listener held the geometry of the recovery's render).
+
+- [#12137](https://github.com/LTplus-AG/ifc-lite/pull/12137) [`c1e5af4`](https://github.com/LTplus-AG/ifc-lite/commit/c1e5af4d8f5ae05b664f8f193cb08a2601f34a8e) Thanks [@louistrue](https://github.com/louistrue)! - The snap corner markers are withdrawn as soon as a frame changes what a pick can
+  hit: hiding a model or an IFC class, isolating a storey or elements, or cutting a
+  section. They used to stay drawn over geometry that was no longer shown until the
+  pointer moved, because only a raw hide or isolate change in the viewer cleared them.
+
+- [#12140](https://github.com/LTplus-AG/ifc-lite/pull/12140) [`45a84c7`](https://github.com/LTplus-AG/ifc-lite/commit/45a84c74919a0576fe327639a0981b6e56bbf6fc) Thanks [@louistrue](https://github.com/louistrue)! - The screen-corner snap no longer offers corners behind a wall thinner than its
+  depth slack, and no longer rejects corners of the floor under the cursor at a
+  flat viewing angle. The plane of the surface under the cursor gives a second
+  verdict next to the depth along the cursor ray; where the two disagree, a ray
+  through the candidate decides (at most four per pick, nearest candidates
+  first). Without a clear answer from such a ray the previous depth rule stands.
+
+- [#12137](https://github.com/LTplus-AG/ifc-lite/pull/12137) [`c1e5af4`](https://github.com/LTplus-AG/ifc-lite/commit/c1e5af4d8f5ae05b664f8f193cb08a2601f34a8e) Thanks [@louistrue](https://github.com/louistrue)! - Moving one model no longer discards the screen-corner candidates, grid and
+  markers built for the other models. A Reposition target pick previews the move
+  on every pointer move, and each preview used to clear them all, so the corner
+  snap and its markers only appeared when the cursor happened to stay on the same
+  snapped point. The moved model's own corners are rebuilt at its new place.
+
+## 7.5.1
+
+### Patch Changes
+
+- [#11907](https://github.com/LTplus-AG/ifc-lite/pull/11907) [`a217848`](https://github.com/LTplus-AG/ifc-lite/commit/a217848a4dc9870299308f78f7cde98caa06d0db) Thanks [@louistrue](https://github.com/louistrue)! - A model's batches now share a frame that does not depend on load order. The shared frame used to be the box centre of whichever mesh reached a batch first, and the worker pool's completion order decides that mesh. Views that depend on the frame, such as section cuts through coincident faces, could therefore differ between two loads of the same file: Holter's section view differed in 0.41% of its pixels. While a model has no shared frame, it now takes its own frame (0, 0, 0, plus any model translation) for geometry within 1,024 m of it, where f32 keeps 0.12 mm. Geometry farther away keeps the old rule, so a georeferenced overlay ([#6894](https://github.com/LTplus-AG/ifc-lite/issues/6894)) is unchanged. Measured against the old rule, the new frame changes no more pixels than the old rule changed between its own loads.
+  
+  Compact geometry (`compactGeom`, off by default) pages draw in the same frame. They used to draw in a store origin of their own, and the shader adds each batch's origin to its vertices in f32, so the same lattice node rounded differently.
+- Updated dependencies [[`a217848`](https://github.com/LTplus-AG/ifc-lite/commit/a217848a4dc9870299308f78f7cde98caa06d0db)]:
+  - @ifc-lite/geometry@9.0.1
+
+## 7.5.0
+
+### Minor Changes
+
+- [#11746](https://github.com/LTplus-AG/ifc-lite/pull/11746) [`da6019a`](https://github.com/LTplus-AG/ifc-lite/commit/da6019a0fe3d207696e8891f3da1ca19bc1058fe) Thanks [@louistrue](https://github.com/louistrue)! - Corner snapping can publish snap markers. With `screenCornerSnap.markers` set, each magnetic pick lists the eligible, visible, unclipped corners within `markerRadiusPx` (48) of the cursor, nearest first and at most `markerLimit` (12), through `Renderer.cornerMarkers` (`get()` the latest `ScreenCornerMarkers`, `subscribe` to changes). The list comes from the same grid and the same occlusion rule as the snap itself (`ignoreOcclusion` included), carries the index of the corner the pick used, and is empty while the camera is moving. `ScreenCornerIndex.candidatesNear` is the underlying query. Without the option nothing changes.
+
+- [#11753](https://github.com/LTplus-AG/ifc-lite/pull/11753) [`b10442c`](https://github.com/LTplus-AG/ifc-lite/commit/b10442c2a093cbfd4b147fe988d7e11ce3163dbd) Thanks [@louistrue](https://github.com/louistrue)! - Magnetic picking can snap CAD-style to the nearest feature corner on screen. With `snapOptions.screenCornerSnap` set (`{}` for the defaults), `raycastSceneMagnetic` snaps to the nearest corner of an eligible, visible, unclipped mesh whose projection is within `cornerRadiusPx` (10) of the cursor, even when the ray hits another element or nothing, and falls back to the nearest edge within `edgeRadiusPx` (6). Corners outrank edges. `eligibleModelIndices` restricts the search to the models allowed for the pick. Candidates hidden behind the ray-hit surface are skipped unless `ignoreOcclusion` is set, and the per-piece candidates and the screen grid are built in idle time (`requestIdleCallback`, on-screen pieces first) once the view has been still for `settleMs` (120), never inside a pick, so a pick only reads the grid and orbiting never stalls on it. Until the grid of the current view holds pieces the ray-based result stands. Without the option nothing changes.
+
+- [#11420](https://github.com/LTplus-AG/ifc-lite/pull/11420) [`9162048`](https://github.com/LTplus-AG/ifc-lite/commit/9162048a21ea28cef23f25b55b2a030bb7f3e80a) Thanks [@petruconduraru](https://github.com/petruconduraru)! - Expose an optional scene revision for consumers that track pickable instance IDs. Model translations and rotations leave this revision unchanged.
+
+### Patch Changes
+
+- [#11606](https://github.com/LTplus-AG/ifc-lite/pull/11606) [`8b794d8`](https://github.com/LTplus-AG/ifc-lite/commit/8b794d852d7dafe16eacbd5509c38c145582140d) Thanks [@louistrue](https://github.com/louistrue)! - Compact geometry (`compactGeom`, off by default): each encoded row carries its first source vertex (`anchors`), where the f32 load takes a mesh's spatial chunk, so pages group meshes by the same buckets even within half a lattice step of a chunk plane. Payloads from an older wasm build, without anchors, keep working (the first record decides, as before).
+
+- [#11606](https://github.com/LTplus-AG/ifc-lite/pull/11606) [`8b794d8`](https://github.com/LTplus-AG/ifc-lite/commit/8b794d852d7dafe16eacbd5509c38c145582140d) Thanks [@louistrue](https://github.com/louistrue)! - Compact geometry (`compactGeom`, off by default): pages take the decisions of the bucket batches they stand in for. At the end of a stream each page is rewritten bucket by bucket and gets a LOD1 range per bucket, clustered from its own records with the bucket's cell size. The draw loop culls each part and picks its LOD on the bucket's box. Meshes whose bucket would stay exact f32 ([#9068](https://github.com/LTplus-AG/ifc-lite/issues/9068), or wider than the lattice range) move to buckets. Nothing changes with compact geometry off.
+  
+  Compact LOD1 uses the authored corner normals retained by the encoder. Older payloads keep full detail. A stream reconciles each bucket that receives f32 meshes, including when an edit moves another mesh during the same stream.
+
+- [#11889](https://github.com/LTplus-AG/ifc-lite/pull/11889) [`bfd1425`](https://github.com/LTplus-AG/ifc-lite/commit/bfd142593721305eb6ad2485350c8d6b07321782) Thanks [@louistrue](https://github.com/louistrue)! - Compact geometry (`compactGeom`, off by default) shades faces on the same side as the f32 path, across hard edges too. A welded vertex used to store the sum of its corners' normals. The renderer orients a face by that normal wherever its screen-space derivatives are unreliable, so faces next to a hard edge could light from the wrong side. Each record now stores one authored corner normal, and its low bit says whether the triangles that vertex leads take that normal alone or interpolate it. Triangles keep their corner order, so depth ties between coincident faces fall as on the f32 path, and each triangle's first corner leads it. When that corner's shared vertex cannot lead a flat triangle, the corner draws from a vertex of its own. Smooth corners weld only with corners that store the same normal.
+  
+  **Breaking (`@ifc-lite/wasm`):** `MeshCollection.encodeCompact(cellSize)` without the new `format` argument now returns an empty batch instead of encoded meshes; pass `format` 2 to get records in the new layout (see docs/api/wasm.md, "Compact LOD normals"). Payloads from this encoder carry `normalModes`. Pages of older payloads keep reading their records as welded sums. `MeshCollection.encodeCompact(cellSize, format)` writes records only for a caller that asks for this format (2): a call without it, as an older `@ifc-lite/geometry` makes, now returns an empty batch and leaves the meshes on the f32 path instead of handing it records it would misread. A host that turns compact geometry on needs `@ifc-lite/renderer` and `@ifc-lite/geometry` from this release together. Nothing changes with compact geometry off: only full-detail draws of pages with `normalModes` pass first instance 1, which is the signal the shader reads.
+
+- [#11525](https://github.com/LTplus-AG/ifc-lite/pull/11525) [`1d1cb55`](https://github.com/LTplus-AG/ifc-lite/commit/1d1cb554291b729a50ca0418ceb285bd3c6bb0ec) Thanks [@louistrue](https://github.com/louistrue)! - Compact pages (`?compactGeom`) give up only the meshes an edit is about. Removing an entity takes its triangles off its page without decoding anything; moving, rotating or recolouring entities moves only those entities to the bucket path; a model move moves only that model's meshes; and a page a frame cannot split moves only its own meshes. A mesh the bucket path refuses stays on its page: an edit call that includes it fails (its other meshes have already moved), while edits of every other mesh keep working instead of throwing the same error, and a frame stops asking for it.
+
+- [#11579](https://github.com/LTplus-AG/ifc-lite/pull/11579) [`001b137`](https://github.com/LTplus-AG/ifc-lite/commit/001b137c5ebcef02d7653d3a97df718e392716a9) Thanks [@louistrue](https://github.com/louistrue)! - `?compactGeom` (off by default) comes much closer to what the f32 load draws, and keeps its memory win. It still differs where buckets draw LOD1 (compact pages have none yet) and where the f32 path keeps a whole batch exact ([#9068](https://github.com/LTplus-AG/ifc-lite/issues/9068)):
+  
+  - Quantized bucket batches now place their frame origin on the 2^-9 m lattice, so a vertex lands on the same 2^-10 m node whether it is drawn from a bucket or from a compact page. Before, the bucket lattice was offset by an arbitrary sub-step, which moved edges and flipped near-coplanar faces between the two paths.
+  - A thin solid whose entire thickness would round to one lattice node stays f32 in ordinary buckets. Compact pages try a finer lattice for the same solid.
+  - Compact meshes that arrive while the renderer is still probing its quantized pipelines wait, still compact, instead of being decoded to the bucket path for good. Paging no longer depends on how fast that probe finishes.
+  - The spatial index and the symbolic-annotation fill lookup read a compact mesh's row (its box, its counts) instead of its arrays, which decoded every compact mesh of a load and kept the decode.
+    The new `compactMeshBounds` export from `@ifc-lite/geometry/compact` reads the bounds without materializing the mesh.
+    Callers that construct `CompactPayload.table` directly must append the source vertex count as the seventh value of every row. Regenerate stored six-column payloads before passing them to `compactRow`.
+  - The wasm compact encoder writes each mesh's source vertex count, so the camera fit weighs a compact mesh as the f32 load weighs it, and the outlier trim drops the same far meshes.
+    The WASM compact table grows from six to seven columns. Upgrade the geometry worker alongside WASM. Earlier workers assume a six-column stride and misread multi-mesh batches with the new encoder.
+
+- [#11874](https://github.com/LTplus-AG/ifc-lite/pull/11874) [`a8ee48c`](https://github.com/LTplus-AG/ifc-lite/commit/a8ee48ca7859e204de8e7e711a27d6ce93257a71) Thanks [@louistrue](https://github.com/louistrue)! - `Scene.setModelTranslation` and `Scene.setModelRotation` no longer move a model's compact pages to buckets when the placement they are given is the one the model already has. A viewer that re-sends unchanged placements on every geometry update used to decode the model's compact meshes once the scene had a device (a second load in the same page), and those f32 meshes then pulled every compact group sharing their buckets off its pages. A real move or turn still moves them as before. Scenes without compact geometry behave exactly as before.
+
+- [#11835](https://github.com/LTplus-AG/ifc-lite/pull/11835) [`0a13170`](https://github.com/LTplus-AG/ifc-lite/commit/0a13170ad428e2979a39c16075e8eeffdfad9187) Thanks [@louistrue](https://github.com/louistrue)! - Keep the selection and hover highlight solid on small or far elements: a batch holding a highlighted entity now draws its full-detail triangles, never its LOD1 indices or an HLOD proxy, so the highlight's redraw ties with it (`FrameStats.batchesFullDetail` counts those batches). A highlight copy built mid-stream follows the encoding of the streaming fragment that draws it, and a copy whose piece moves into another frame or encoding (a finalize swapping its fragment for an f32 bucket) is built again, so neither sits half a lattice step off its base.
+
+- [#11831](https://github.com/LTplus-AG/ifc-lite/pull/11831) [`d7990dc`](https://github.com/LTplus-AG/ifc-lite/commit/d7990dcef82c11bbe52d30fcf0d73f30876cd5c4) Thanks [@louistrue](https://github.com/louistrue)! - The mesh vertex stages now declare their clip position `@invariant`. The selection highlight and its masks redraw a surface over depth written by another shader module (the draw stream, the discard-free opaque twin, the orthographic prepass), with `greater-equal` and no bias. That needs bit-identical positions, which WGSL guarantees across modules only for an invariant position. On Apple GPUs with the draw stream on, the highlight of a selected element showed its base colour through in blocky patches that moved with the camera.
+
+- [#11602](https://github.com/LTplus-AG/ifc-lite/pull/11602) [`80cf23b`](https://github.com/LTplus-AG/ifc-lite/commit/80cf23b6d390effcd2abc25ec67d5d71212499c0) Thanks [@louistrue](https://github.com/louistrue)! - Thin round members such as Ø12 mm rebar no longer draw with crumpled bends and a non-round section. The ~1 mm vertex lattice now also refuses an entity when more than 5% of its area turns its face by over 20° there, not only when more than 1% collapses. The renderer keeps only such entities on f32 positions, in a batch of their own colour, so the rest of that colour stays quantized. The compact encoder moves such a mesh to a finer lattice level.
+  
+  Cold storage remembers each batch’s original pieces so a restore keeps the rebar in f32 and the wall quantized, even when same-colour pieces of one entity arrive at different times.
+
+- [#11817](https://github.com/LTplus-AG/ifc-lite/pull/11817) [`73b6292`](https://github.com/LTplus-AG/ifc-lite/commit/73b6292d49ec13bc89c6c4defb41e023ca7b1202) Thanks [@louistrue](https://github.com/louistrue)! - Allow model placement bounds to be read at a requested workspace translation while the renderer synchronizes the scene.
+
+- [#11631](https://github.com/LTplus-AG/ifc-lite/pull/11631) [`e61ca15`](https://github.com/LTplus-AG/ifc-lite/commit/e61ca15a0d66caaf36df373a17db713871c56b84) Thanks [@louistrue](https://github.com/louistrue)! - Bucket batches built before the quantized pipeline probe resolved (a small model that finishes loading first) are rebuilt quantized once the pipelines exist and no stream is running, as a load after the probe draws them. Previously they stayed f32 for the rest of the session, so a small model drew differently from the same model loaded a moment later.
+
+- [#11875](https://github.com/LTplus-AG/ifc-lite/pull/11875) [`8731d91`](https://github.com/LTplus-AG/ifc-lite/commit/8731d917cd16f57eebbbf502d36cab246aa2b5be) Thanks [@louistrue](https://github.com/louistrue)! - Reuse streamed vertex buffers when finalizing entities routed to full-precision buckets. Ordinary entities still quantize, and thin rims retain full precision without a second upload when the fragments match the final batch.
+- Updated dependencies [[`8b794d8`](https://github.com/LTplus-AG/ifc-lite/commit/8b794d852d7dafe16eacbd5509c38c145582140d), [`8b794d8`](https://github.com/LTplus-AG/ifc-lite/commit/8b794d852d7dafe16eacbd5509c38c145582140d), [`bfd1425`](https://github.com/LTplus-AG/ifc-lite/commit/bfd142593721305eb6ad2485350c8d6b07321782), [`001b137`](https://github.com/LTplus-AG/ifc-lite/commit/001b137c5ebcef02d7653d3a97df718e392716a9), [`067f438`](https://github.com/LTplus-AG/ifc-lite/commit/067f43899c99d80373a11d5b61ebfa74cba43595), [`4a3cc54`](https://github.com/LTplus-AG/ifc-lite/commit/4a3cc54080f81d1ddd6e291661d4ae503e013f4d), [`5b10823`](https://github.com/LTplus-AG/ifc-lite/commit/5b108238fd16733b401dc080b744fc51e522ca6a), [`3dfc9d0`](https://github.com/LTplus-AG/ifc-lite/commit/3dfc9d0be7fb8c0c4fdd639afdfbd0d1252af092)]:
+  - @ifc-lite/geometry@9.0.0
+  - @ifc-lite/spatial@1.15.2
+
 ## 7.4.0
 
 ### Minor Changes

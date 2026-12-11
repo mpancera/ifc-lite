@@ -14,12 +14,15 @@
  */
 import { PositionedDownload } from '../PositionedDownload';
 import { useMemo, useState } from 'react';
+import { useTransientMutationDenialReason } from '@/hooks/useMutationDenialReason';
+import { mutationDenialKey } from '@/store/mutation-permission';
 import { useViewerStore } from '@/store';
 import { useTranslation } from '@/i18n';
 import type { TranslationKey } from '@/i18n';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { shortcutLabel } from '@/lib/commands/shortcut-label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { displayedTranslation, placementFor } from '@/lib/model-placement/state';
 import type { MoveConstraint } from '@/lib/model-placement/translation';
@@ -30,6 +33,7 @@ import { frameModels } from '@/lib/model-placement/scene';
 import { useRepositionRuntime, type RepositionRuntime } from '@/lib/model-placement/reposition-runtime';
 import { openRepositionModels } from '@/lib/model-placement/commands';
 import { RotationControls } from '../reposition/RotationControls';
+import { TwoPointAlignPanel } from '../reposition/TwoPointAlignPanel';
 import { PlacementFiles } from '../reposition/PlacementFiles';
 
 const PICK_ROLE_KEYS: Record<'source' | 'target', TranslationKey> = {
@@ -73,7 +77,10 @@ export function LocalTab() {
   const { t, revision } = useTranslation();
   const models = useViewerStore((s) => s.models);
   const placement = useViewerStore((s) => s.modelPlacement);
+  const historyDenial = useTransientMutationDenialReason();
+  const historyTitle = historyDenial ? t(mutationDenialKey(historyDenial)) : undefined;
   const snapEnabled = useViewerStore((s) => s.snapEnabled);
+  const snapXray = useViewerStore((s) => s.snapXray);
   const hidden = useViewerStore((s) => s.hiddenEntities);
   const isolated = useViewerStore((s) => s.isolatedEntities);
   const repositionOpen = useViewerStore((s) => s.repositionOpen);
@@ -88,7 +95,15 @@ export function LocalTab() {
     [t, revision, role, before, reference, models, hidden, isolated, instanceRevision],
   );
 
-  if (!repositionOpen || !runtime) {
+  if (repositionOpen && !runtime) {
+    return (
+      <Button size="sm" variant="outline" aria-label={t('repositionPanel.cancelAriaLabel')} onClick={() => useViewerStore.getState().closeReposition()}>
+        {t('common.cancel')}
+      </Button>
+    );
+  }
+
+  if (!runtime || !repositionOpen) {
     return (
       <div className="flex flex-col gap-2 text-xs">
         <p className="text-2xs uppercase tracking-wider text-muted-foreground">{t('placementPanel.local.emptyTitle')}</p>
@@ -120,7 +135,7 @@ export function LocalTab() {
       <div className="flex items-center justify-between gap-2">
         <p className="text-muted-foreground">{t('repositionPanel.subtitle')}</p>
         <Button size="sm" variant="outline" aria-label={t('repositionPanel.cancelAriaLabel')} onClick={() => useViewerStore.getState().closeReposition()}>
-          {t('repositionPanel.cancelButton')}
+          {t('common.cancel')}
         </Button>
       </div>
 
@@ -176,6 +191,10 @@ export function LocalTab() {
         <label className="flex items-center gap-1.5">
           <Switch checked={snapEnabled} onCheckedChange={() => useViewerStore.getState().toggleSnap()} aria-label={t('repositionPanel.snapLabel')} />
           <span>{t('repositionPanel.snapLabel')}</span>
+        </label>
+        <label className="flex items-center gap-1.5" title={t('repositionPanel.xrayTitle', { keys: shortcutLabel('reposition.toggleXray') })}>
+          <Switch checked={snapXray} onCheckedChange={() => useViewerStore.getState().toggleSnapXray()} aria-label={t('repositionPanel.xrayLabel')} />
+          <span>{t('repositionPanel.xrayLabel')}</span>
         </label>
       </div>
       <output className="block">
@@ -245,12 +264,19 @@ export function LocalTab() {
       ))}
 
       <RotationControls selected={runtime.selected} onError={runtime.setError} />
+      <TwoPointAlignPanel />
       {runtime.error && <p role="alert" className="text-destructive">{runtime.error}</p>}
 
       <div className="flex flex-wrap gap-1">
-        <Button size="sm" disabled={!preview} onClick={runtime.apply}>{t('repositionPanel.applyButton')}</Button>
-        <Button size="sm" variant="outline" disabled={!placement.undo.length} onClick={() => useViewerStore.getState().undoModelTranslation()}>{t('repositionPanel.undoButton')}</Button>
-        <Button size="sm" variant="outline" disabled={!placement.redo.length} onClick={() => useViewerStore.getState().redoModelTranslation()}>{t('repositionPanel.redoButton')}</Button>
+        <Button size="sm" disabled={!runtime.canApply} onClick={runtime.apply}>{t('repositionPanel.applyButton')}</Button>
+        <Button size="sm" variant="outline" disabled={!!historyDenial || !placement.undo.length} title={historyTitle}
+          onClick={() => useViewerStore.getState().undoModelTranslation()}>
+          {t('repositionPanel.undoButton')}
+        </Button>
+        <Button size="sm" variant="outline" disabled={!!historyDenial || !placement.redo.length} title={historyTitle}
+          onClick={() => useViewerStore.getState().redoModelTranslation()}>
+          {t('repositionPanel.redoButton')}
+        </Button>
         <Button size="sm" variant="outline" disabled={!runtime.selected.length || runtime.selected.some((id) => placementFor(placement, id).locked)}
           onClick={() => useViewerStore.getState().resetModelTranslations(runtime.selected)}>{t('repositionPanel.resetButton')}</Button>
       </div>

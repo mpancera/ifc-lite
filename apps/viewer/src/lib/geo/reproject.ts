@@ -25,6 +25,8 @@ import proj4 from 'proj4';
 
 export { computeModelCenterInIfcMeters, effectiveMapConversionForGeometry } from './map-absolute';
 export {
+  isGeographicProj4,
+  projectedUnitToMetres,
   reprojectFromLatLon,
   reprojectPointToLatLon,
   resolveProjection,

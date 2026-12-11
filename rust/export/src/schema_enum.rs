@@ -33,6 +33,8 @@ enum Loss {
 }
 
 impl Loss {
+    const ALL: [Self; 4] = [Self::LabelOccupied, Self::NotDefined, Self::Omit, Self::Refuse];
+
     fn text(self) -> &'static str {
         match self {
             Loss::LabelOccupied => "written as .USERDEFINED. but the label slot already held a value, so the member name was not kept",
@@ -46,7 +48,7 @@ impl Loss {
 /// Enum reconciliation for one export: rewrites, and counts what it lost.
 #[derive(Default)]
 pub(crate) struct EnumReconciliation {
-    losses: BTreeMap<Loss, BTreeMap<String, usize>>,
+    losses: [BTreeMap<String, usize>; Loss::ALL.len()],
     /// Records written `.USERDEFINED.` with the label their rule needs unset, per type (#10780).
     unlabelled: BTreeMap<String, usize>,
 }
@@ -54,7 +56,11 @@ pub(crate) struct EnumReconciliation {
 impl EnumReconciliation {
     /// Reconcile `line`, already converted to the canonical schema `to`.
     pub(crate) fn apply(&mut self, line: String, to: &str) -> String {
-        let line = self.reconcile(&line, to).unwrap_or(line);
+        self.apply_with_source(line, to, None)
+    }
+
+    pub(crate) fn apply_with_source(&mut self, line: String, to: &str, source: Option<(&str, &str)>) -> String {
+        let line = self.reconcile(&line, to, source).unwrap_or(line);
         self.check_user_defined(&line, to);
         line
     }
@@ -92,8 +98,8 @@ impl EnumReconciliation {
                 names.join(", ")
             )
         });
-        self.losses
-            .iter()
+        Loss::ALL.into_iter().zip(&self.losses)
+            .filter(|(_, sites)| !sites.is_empty())
             .map(|(loss, where_)| {
                 // Every site is named: distinct sites are bounded by the ledger.
                 let total: usize = where_.values().sum();
@@ -109,15 +115,15 @@ impl EnumReconciliation {
     }
 
     fn count(&self, loss: Loss) -> usize {
-        self.losses.get(&loss).map_or(0, |m| m.values().sum())
+        self.losses[loss as usize].values().sum()
     }
 
     fn record(&mut self, loss: Loss, where_: String) {
-        *self.losses.entry(loss).or_default().entry(where_).or_insert(0) += 1;
+        *self.losses[loss as usize].entry(where_).or_default() += 1;
     }
 
     /// `None` when the line is left exactly as it is.
-    fn reconcile(&mut self, line: &str, to: &str) -> Option<String> {
+    fn reconcile(&mut self, line: &str, to: &str, source: Option<(&str, &str)>) -> Option<String> {
         let table: &[EnumEntityRow] = match to {
             "IFC2X3" => IFC2X3_ENUM_SLOTS,
             "IFC4" => IFC4_ENUM_SLOTS,
@@ -137,11 +143,23 @@ impl EnumReconciliation {
         let mut changed = false;
         for &(index, attribute, members, outcome) in slots {
             let index = usize::from(index);
-            let Some(member) = enum_member(&values[index]) else { continue };
+            let proxy_composition = to == "IFC2X3" && entity_type == "IFCBUILDINGELEMENTPROXY" && index == 8;
+            let token = &values[index];
+            let member = if proxy_composition && token.contains("/*") {
+                enum_member(&crate::step_slot::without_comments(token))
+            } else {
+                enum_member(token)
+            };
+            let Some(member) = member else { continue };
             if members.iter().any(|m| m.eq_ignore_ascii_case(&member)) {
                 continue;
             }
-            let where_ = format!("{entity_type}.{attribute} .{member}.");
+            let mut where_ = format!("{entity_type}.{attribute} .{member}.");
+            if proxy_composition {
+                if let Some(original) = proxy_classification_source(source) {
+                    where_.push_str(&format!(" (source {original}.PredefinedType)"));
+                }
+            }
             match outcome {
                 EnumOutcome::UserDefined(label) => {
                     values[index] = ".USERDEFINED.".to_string();
@@ -170,6 +188,14 @@ impl EnumReconciliation {
     }
 }
 
+fn proxy_classification_source(source: Option<(&str, &str)>) -> Option<String> {
+    let (line, from) = source?;
+    let original = crate::step_record_frame::record_head(line)?.type_name(line).to_ascii_uppercase();
+    if original == "IFCBUILDINGELEMENTPROXY" { return None; }
+    let attrs = crate::schema_convert::schema_attribute_names(from, &original)?;
+    (attrs.len() == 9 && attrs[8] == "PredefinedType").then_some(original)
+}
+
 /// The member of an enum token `.X.`, uppercased; `None` for anything else.
 fn enum_member(slot: &str) -> Option<String> {
     let inner = slot.trim().strip_prefix('.')?.strip_suffix('.')?;
@@ -195,16 +221,24 @@ pub(crate) struct ConversionChecks {
     pub(crate) forms: crate::schema_value_forms::ValueForms,
     /// The IfcMaterial a downgraded IfcMaterialProperties names (#10763).
     pub(crate) materials: crate::schema_material_referent::MaterialReferents,
+    /// Indexed poly curves written as polylines for IFC2X3 (#12611).
+    pub(crate) indexed_curves: crate::schema_indexed_curves::IndexedCurves,
+    /// The IfcRelSpaceBoundary records an IFC2X3 upgrade leaves out for want of their element.
+    pub(crate) boundaries: crate::schema_space_boundary::SpaceBoundaryElements,
+    /// Tessellated face sets written as faceted breps or surface models for IFC2X3 (#12565).
+    pub(crate) tessellation: crate::schema_tessellation::Tessellation,
     pub(crate) typed_properties: crate::schema_typed_properties::TypedPropertyUpgrade,
+    pub(crate) georef: crate::schema_georef_psets::GeorefPsets, // #12564: the IfcProjectedCRS and IfcMapConversion an IFC2X3 downgrade writes as property sets
     /// `convert_record`'s per-type decisions, resolved once per distinct type.
     pub(crate) plans: crate::schema_plan::PlanCache,
     pub(crate) merged: bool,
-    /// Non-`$` source values the converted record has no slot for (#7683):
-    /// a trimmed tail, an alignment proxy's attributes past IfcProduct's, and
-    /// by-name remap sources with no same-named target attribute.
+    /// Non-`$` source values the converted record has no slot for (#7683): a trimmed tail, an alignment proxy's attributes past IfcProduct's, by-name remap sources with no same-named target attribute, and tessellation's Normals and TagLists (#12565).
     pub(crate) attribute_values_dropped: usize,
     upgrade_omissions: Vec<String>,
 }
+
+// One implementation of the deferred conversion pass for plain and mutation-log writers.
+type DeferredHeader<'a> = dyn FnMut(&mut dyn std::io::Write, usize, &std::collections::HashSet<u32>) -> std::io::Result<()> + 'a;
 
 impl ConversionChecks {
     /// The checks for one export, with the material records it writes.
@@ -216,49 +250,21 @@ impl ConversionChecks {
             documents: Default::default(),
             forms: Default::default(),
             materials,
+            boundaries: Default::default(),
+            tessellation: Default::default(),
             upgrade_omissions: Vec::new(),
             typed_properties: Default::default(),
+            georef: Default::default(),
             plans: Default::default(),
+            indexed_curves: Default::default(),
             merged: false,
             attribute_values_dropped: 0,
         }
     }
 
-    /// Source-derived orientations, link types and varying actions are safe only
-    /// for an unedited full export. `allocate` is the writer's express-id allocator.
-    #[inline(never)]
-    pub(crate) fn for_source(content: &[u8], from: &str, to: &str, opts: &crate::step_api::StepOptions, unchanged: bool, kept: &dyn Fn(u32, usize) -> bool, allocate: &mut dyn FnMut() -> Option<u32>) -> Self {
-        let (from, to) = (crate::schema_convert::canon(from), crate::schema_convert::canon(to));
-        // Read from the source's types alone, so it runs for every export (#10763).
-        let mut checks = Self::new(crate::schema_material_referent::MaterialReferents::scan(content, from, to, !unchanged, kept));
-        if !(unchanged && opts.included.is_none() && opts.attribute_mutations.is_empty() && opts.copy_on_write.is_empty()) {
-            checks.structural.defer_varying = from == "IFC2X3" && to == "IFC4";
-            return checks;
-        }
-        checks.documents = crate::schema_document_links::DocumentLinks::scan(content, from, to, kept);
-        match (from, to) {
-            ("IFC2X3", "IFC4") => {
-                checks.structural.varying = crate::schema_structural_varying::StructuralVarying::scan_ifc2x3(content, kept);
-                checks.structural.carriers = crate::schema_structural_carriers::StructuralCarriers::scan_ifc2x3(content, kept);
-                checks.structural.allocate(&mut *allocate);
-                checks.structural.axes = crate::schema_structural_axes::StructuralAxes::scan(content, kept, false, allocate);
-                checks.structural.values = crate::schema_structural_values::StructuralValues::scan(content, kept, false, allocate);
-            }
-            ("IFC4", "IFC2X3") => {
-                checks.structural.links = crate::schema_structural_links::StructuralLinks::scan(content, kept);
-                checks.structural.varying = crate::schema_structural_varying::StructuralVarying::scan_ifc4(content, kept);
-                checks.structural.carriers = crate::schema_structural_carriers::StructuralCarriers::scan_ifc4(content, kept);
-                checks.structural.axes = crate::schema_structural_axes::StructuralAxes::scan(content, kept, true, allocate);
-                checks.structural.values = crate::schema_structural_values::StructuralValues::scan(content, kept, true, allocate);
-            }
-            _ => {}
-        }
-        checks
-    }
-
     /// Whether the writer leaves out this source record: a conversion consumed it.
     pub(crate) fn drops(&self, id: u32) -> bool {
-        self.structural.varying.drops(id) || self.structural.axes.carriers.drops(id) || self.structural.values.drops(id)
+        self.structural.ports.drops(id) || self.structural.varying.drops(id) || self.structural.axes.carriers.drops(id) || self.structural.nesting.drops(id) || self.structural.values.drops(id)
     }
 
     /// Append the records a conversion created, then finish `body`; the change in record count.
@@ -268,7 +274,7 @@ impl ConversionChecks {
         slots: Option<&mut crate::schema_ifc2x3_slots::Ifc2x3SlotFill>,
         ids: crate::step_ids::IdAllocator,
     ) -> std::io::Result<isize> {
-        self.finish_with_header(body, slots, ids, |_, _, _| Ok(())).map(|(delta, _)| delta)
+        self.finish_with_header(body, slots, ids, &mut |_, _, _| Ok(())).map(|(delta, _)| delta)
     }
 
     /// Return the DATA record delta and the number of records minted by the deferred passes.
@@ -277,12 +283,15 @@ impl ConversionChecks {
         mut body: crate::schema_ifc2x3_body::Body<'_>,
         mut slots: Option<&mut crate::schema_ifc2x3_slots::Ifc2x3SlotFill>,
         ids: crate::step_ids::IdAllocator,
-        header: impl FnOnce(&mut dyn std::io::Write, usize, &std::collections::HashSet<u32>) -> std::io::Result<()>,
+        header: &mut DeferredHeader<'_>,
     ) -> std::io::Result<(isize, usize)> {
         use std::io::Write as _;
         let mut added = self.structural.added();
+        added.extend(self.tessellation.added());
         added.extend(self.structural.values.added());
+        added.extend(self.indexed_curves.added());
         added.extend(self.structural.axes.added());
+        added.extend(self.georef.added());
         let count = added.len() as isize;
         for record in added {
             let record = match slots.as_deref_mut() {
@@ -292,19 +301,23 @@ impl ConversionChecks {
             writeln!(body, "{record}")?;
         }
         // Varying actions mint ids above the final DATA ids, including typed properties.
-        let typed_added = body.rewrite_held(|text| self.finish_typed_properties(text, || ids));
+        let typed_added = if self.typed_properties.defers() { body.rewrite_held(|text| self.finish_typed_properties(text, || ids)) } else { 0 };
+        // Nothing deferred leaves the held section in chunks (#9209 memory fix).
+        // Names every pass the `deferred` closure below runs.
+        let defers = self.structural.defers_varying() || self.forms.defers_temporal_values();
         let varying_ids = std::cell::RefCell::new(Vec::new());
         let surviving_deferred = std::cell::Cell::new(typed_added);
-        let body_delta = body.finish_with_header(|text| {
-            let varying = self.structural.finish_effective_varying(text, &mut self.attribute_values_dropped)
+        let deferred: &mut crate::schema_ifc2x3_body::DeferredBody<'_> = &mut |text| {
+            let varying = self.structural.finish_effective_varying(text, &mut self.attribute_values_dropped)?
                 .map(|(text, ids)| { varying_ids.replace(ids); text });
             let added = varying_ids.borrow().len() as isize;
             let source = varying.as_deref().unwrap_or(text);
-            match self.forms.finish_dates(source, &mut self.attribute_values_dropped, |ty| self.plans.forget_verbatim(ty)) {
+            Ok(match self.forms.finish_temporal_values(source, &mut self.attribute_values_dropped, &mut |ty| self.plans.forget_verbatim(ty)) {
                 Some((body, delta)) => Some((body, added + delta)),
                 None => varying.map(|body| (body, added)),
-            }
-        }, |out, omitted| {
+            })
+        };
+        let body_delta = body.finish_with_header(defers.then_some(deferred), &mut |out, omitted| {
             let varying = varying_ids.borrow().iter().filter(|id| !omitted.contains(id)).count();
             // Typed properties reserve a contiguous range starting at the supplied allocator.
             let typed_removed = ids.peek().map_or(0, |first| omitted.iter()
@@ -319,45 +332,35 @@ impl ConversionChecks {
         self.typed_properties.finish(text, ids, &mut self.ifc4_slots, &mut self.attribute_values_dropped, &mut self.structural)
     }
 
-    pub(crate) fn finish_dates(&mut self, text: &mut String) -> isize {
-        if let Some((rewritten, delta)) = self.forms.finish_dates(text, &mut self.attribute_values_dropped, |ty| self.plans.forget_verbatim(ty)) {
-            *text = rewritten;
+    /// Rewrite the DATA section of `text`, a whole file whose records start at `data`.
+    pub(crate) fn finish_temporal_values(&mut self, text: &mut String, data: usize) -> isize {
+        if let Some((rewritten, delta)) = self.forms.finish_temporal_values(&text[data..], &mut self.attribute_values_dropped, &mut |ty| self.plans.forget_verbatim(ty)) {
+            crate::step_text::put_data_section(text, data, rewritten);
             delta
         } else {
             0
         }
     }
 
-    pub(crate) fn warnings_for_sources<'a>(&self, sources: impl Iterator<Item = &'a [u8]>) -> Vec<String> {
-        let mut warnings = self.warnings();
-        warnings.extend(self.forms.duration_warning(sources));
-        warnings
-    }
-
     /// Both checks' warnings, IFC4 slots first.
     pub(crate) fn warnings(&self) -> Vec<String> {
         let mut out = self.ifc4_slots.warnings();
         out.extend(self.enums.warnings());
+        out.extend(self.tessellation.warnings());
         out.extend(self.documents.warnings());
         out.extend(self.forms.warnings());
         out.extend(self.materials.warnings());
+        out.extend(self.boundaries.warnings());
         out.extend(self.structural.warnings());
+        out.extend(self.indexed_curves.warnings());
         out.extend(self.plans.warnings());
         out.extend(self.upgrade_omissions.iter().cloned());
         out.extend(self.typed_properties.warning());
+        out.extend(self.georef.warnings());
         out
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::enum_member;
-
-    #[test]
-    fn enum_member_reads_only_enum_tokens() {
-        assert_eq!(enum_member(" .turnstile. ").as_deref(), Some("TURNSTILE"));
-        assert_eq!(enum_member("$"), None);
-        assert_eq!(enum_member("'.X.'"), None);
-        assert_eq!(enum_member(".."), None);
-    }
-}
+#[path = "schema_enum_tests.rs"]
+mod tests;

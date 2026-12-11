@@ -187,7 +187,7 @@ describe('evaluateAutoColorLens palette override', () => {
       { id: 3, type: 'IfcSlab' },
     ]);
 
-    const result = evaluateAutoColorLens(spec, provider, ['#009999', '#D72339']);
+    const result = evaluateAutoColorLens(spec, provider, undefined, ['#009999', '#D72339']);
 
     expect(result.legend.find(e => e.name === 'IfcWall')!.color).toBe('#009999');
     expect(result.legend.find(e => e.name === 'IfcSlab')!.color).toBe('#D72339');
@@ -202,7 +202,7 @@ describe('evaluateAutoColorLens palette override', () => {
       { id: 3, type: 'IfcColumn' },
     ]);
 
-    const result = evaluateAutoColorLens(spec, provider, ['#009999']);
+    const result = evaluateAutoColorLens(spec, provider, undefined, ['#009999']);
     const colors = result.legend.map(e => e.color);
 
     expect(colors.length).toBe(3);
@@ -214,7 +214,7 @@ describe('evaluateAutoColorLens palette override', () => {
     const provider = createMockProvider([{ id: 1, type: 'IfcWall' }]);
 
     const withNone = evaluateAutoColorLens(spec, provider);
-    const withEmpty = evaluateAutoColorLens(spec, provider, []);
+    const withEmpty = evaluateAutoColorLens(spec, provider, undefined, []);
 
     expect(withEmpty.legend[0].color).toBe(withNone.legend[0].color);
   });
@@ -836,7 +836,7 @@ describe('evaluateAutoColorLens — By Zone', () => {
         { id: 201, name: 'Fire Compartment 1', type: 'IfcZone' },
       ] },
     ]);
-    const result = evaluateAutoColorLens({ source: 'group' }, provider, ['#111111', '#222222']);
+    const result = evaluateAutoColorLens({ source: 'group' }, provider, undefined, ['#111111', '#222222']);
 
     expect(result.legend[0].name).toBe('Fire Compartment 1');
     expect(result.colorMap.get(1)).toEqual(hexToRgba('#111111', 1));
@@ -966,14 +966,14 @@ describe('evaluateAutoColorLens — a value that dictates its own colour', () =>
 
   it('uses the dictated colour instead of the palette', () => {
     // A trigger zone is red because it is red in the fire concept.
-    const result = evaluateAutoColorLens({ source: 'group' }, zones(), ['#111111', '#222222']);
+    const result = evaluateAutoColorLens({ source: 'group' }, zones(), undefined, ['#111111', '#222222']);
     const entry = result.legend.find((e) => e.name === 'Zone A')!;
 
     expect(entry.color).toBe('#472A24');
   });
 
   it('leaves values with no opinion to the palette', () => {
-    const result = evaluateAutoColorLens({ source: 'group' }, zones(), ['#111111', '#222222']);
+    const result = evaluateAutoColorLens({ source: 'group' }, zones(), undefined, ['#111111', '#222222']);
     const entry = result.legend.find((e) => e.name === 'Zone B')!;
 
     // Zone B holds two entities, so it sorts first and takes palette slot 0.
@@ -992,7 +992,7 @@ describe('evaluateAutoColorLens — a value that dictates its own colour', () =>
       ...base,
       getValueColor: (value) => (value === 'Zone A' ? '#472A24' : null),
     };
-    const result = evaluateAutoColorLens({ source: 'group' }, provider, ['#111111', '#222222']);
+    const result = evaluateAutoColorLens({ source: 'group' }, provider, undefined, ['#111111', '#222222']);
 
     expect(result.legend.find((e) => e.name === 'Zone A')!.color).toBe('#472A24');
   });
@@ -1000,7 +1000,7 @@ describe('evaluateAutoColorLens — a value that dictates its own colour', () =>
   it('is not consulted when the provider does not implement it', () => {
     const result = evaluateAutoColorLens({ source: 'group' }, createGroupProvider([
       { id: 1, groups: [{ id: 100, name: 'Zone A', type: 'IfcZone' }] },
-    ]), ['#111111']);
+    ]), undefined, ['#111111']);
 
     expect(result.legend[0].color).toBe('#111111');
   });

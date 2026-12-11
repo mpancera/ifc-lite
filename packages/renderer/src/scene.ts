@@ -11,14 +11,16 @@ import type { ReleasedMembershipHooks } from './released-template-membership.js'
 import { GeometryChangeSignal } from './geometry-change-signal.js';
 import { SceneTriangleCounts } from './triangle-counts.js';
 import { destroyInstancedTemplateGpu, type InstancedTemplateGPU, type InstancedOccurrence, type InstancedTemplateCpu } from './scene-instance-types.js';
-import { invalidateInstancedRteDeltas } from './instanced-rte.js';
-import { materializeInstances } from './scene-instance-materialization.js';
+import { createStaticGpuBuffer } from './gpu-static-upload.js';
+import { createInstancedRteDeltaStream, invalidateInstancedRteDeltas } from './instanced-rte.js';
+import { EMPTY_INSTANCED_CLASH_SNAPSHOT, iterateInstancedPieces, materializeInstances, type InstancedClashSnapshot } from './scene-instance-materialization.js';
+import type { SceneInstancedPiece } from './scene-contents.js';
 import { InstanceSuppression } from './scene-instance-suppression.js';
-import { createSceneBatch } from './scene-batch-upload.js';
+import { createSceneBatch } from './scene-batch-upload.js'; import { getGpuCodecFor, gpuCodec } from './gpu-codec-loader.js';
 import { SceneSnapshotLifecycle, type SceneSnapshotHost } from './scene-snapshot-lifecycle.js';
-import type { SceneCompact, SceneCompactHost } from './scene-compact.js';
+import type { CompactSceneStats, SceneCompact, SceneCompactHost } from './scene-compact.js';
 import { createCompactPages } from './compact-page-deps.js';
-import { materializeCompactMeshes } from '@ifc-lite/geometry/compact';
+import { copyMeshShell, materializeCompactMeshes } from '@ifc-lite/geometry/compact';
 import type { SceneCaptureCallback, SceneCaptureDrop, SceneSnapshot } from './scene-snapshot.js';
 import { flushQueuedMeshes } from './scene-flush.js';
 import { uploadInstancedTemplate, type InstanceUploadHost } from './scene-instance-upload.js';
@@ -26,10 +28,12 @@ import { KeyedInstancing } from './scene-keyed-instancing.js';
 import { createSceneAppearancePreview, rebindSceneAppearanceAccess, type SceneAppearanceAccess } from './scene-appearance-preview.js';
 import { AppearanceBuckets } from './scene-appearance-buckets.js';
 import { AuthoredPreparationRegistry, prepareSceneAuthoredOwner } from './scene-authored-owner.js';
-import { captureTexturedSource, findTexturedDrawable, type TexturedMesh, type TexturedSource } from './textured-drawable.js';
+import { findTexturedDrawable, type TexturedMesh, type TexturedSource } from './textured-drawable.js';
 export type { TexturedMesh } from './textured-drawable.js';
 import { interleaveTexturedVertices } from './textured-vertices.js';
 import { RgbaTexturePool } from './rgba-texture-pool.js';
+import { computeEntityLocalBounds, computeEntityTransform } from './scene-entity-bounds.js';
+import { hasRenderableTexture as isRenderableTexturedMesh, releaseTexturedMeshTexture as releaseTexturedGpuTexture, uploadTexturedMesh } from './scene-textured-upload.js';
 import { splitMeshForStreaming } from './scene-stream-split.js';
 import { visitSceneCpuGeometry, type CpuGeometryVisitor, type SceneCpuGeometryHost } from './cpu-geometry-visit.js';
 import type { Mesh, BatchedMesh, Vec3, PickClipState } from './types.js';
@@ -47,30 +51,35 @@ import {
   rayIntersectsBox,
 } from './scene-raycaster.js';
 import { selectBoundingBoxesInRect, type RectangleRteFrame } from './scene-rect-select.js';
-import { splitMeshDataForBufferLimit, cachedWorldAabb, worldAabbFromPieces, worldAabbOfPieceLists, unionOfBoxes, destroyGpuResources, topologySafeBatchOrigin } from './scene-geometry.js';
-import { TopologyMemo } from './scene-precision.js';
+import { splitMeshDataForBufferLimit, cachedWorldAabb, worldAabbOfPieceLists, unionOfBoxes, destroyGpuResources, topologySafeBatchOrigin } from './scene-geometry.js';
+import { MODEL_FRAME, meshesNearFrame, originPreservesTriangleTopology, TopologyMemo } from './scene-precision.js';
+import { drawableOrigin, filterRefusedMeshes } from './renderable-coordinates.js';
 import { StreamAssembly } from './scene-stream-assembly.js';
 import { mergeSameColorPieces } from './scene-mesh-pieces.js';
-import { resolvePrecisionBucket } from './scene-bucket-routing.js';
+import type { ColdResidencyHost } from './scene-cold-residency.js';
+import { hashGeometry } from './mesh-geometry-hash.js';
+import { LATTICE_KEY_SUFFIX, markOffLattice, resolvePrecisionBucket, type PrecisionBucket } from './scene-bucket-routing.js';
 import { residentBatchBytes, sumResidentGpuBytes, type ResidentGpuBytes } from './render-stats.js';
-import { composeInstancedOverrideColor, originalColorWithAlpha } from './instanced-override-color.js';
+import { originalColorWithAlpha, writeOccurrenceColor, type OccurrenceColorWriter } from './instanced-override-color.js';
 import { writeInstanceLane } from './instance-lane-write.js';
 import type { GpuInstancePool } from './gpu-instance-pool.js';
-import { SceneInstancePool } from './scene-gpu-instancing.js';
-import { bucketBaseKeyFor, colorKey, type MaterialKeySource, type SpatialChunkingConfig } from './chunk-grid.js';
+import { engageGpuInstancePool, SceneInstancePool, type GpuInstancingStats, type PoolEngageHost } from './scene-gpu-instancing.js';
+import { SceneGpuBatches } from './scene-gpu-batches.js';
+import { bucketBaseKeyFor, colorKey, type ChunkAnchorSource, type MaterialKeySource, type SpatialChunkingConfig } from './chunk-grid.js';
 import { cloneOverrides, inheritedQuantization, type BatchQuantization } from './scene-derived-batches.js';
 import { EntityColorTable, entityIdPageKey } from './entity-color-table.js';
 import { VisibilityEpochTracker } from './visibility-epoch.js';
+import { entityIdSetsEqual } from './visibility-epoch.js';
 import { isEntityVisible } from './entity-visibility.js';
 import { planInstancedGhosting } from './instanced-ghost-plan.js';
 import { BatchUseFrames, residentCpuBytes, selectEvictions, type ResidencyShell, type ColdGeometryProvider } from './residency.js';
 import { SubsetParentResidency, type SceneSubsetResidencyHost } from './scene-subset-residency.js';
 import { OPAQUE_ALPHA_CUTOFF } from './overlay-routing.js';
 import { translateSceneModel, rotateSceneModelInstances, releaseInstanceVertices, refreshTexturedBounds } from './scene-model-translation.js';
-import { ModelTranslations, type ModelYaw } from './model-translation.js';
+import { ModelTranslations, assertModelTranslation, assertModelYaw, yawEqual, type ModelYaw } from './model-translation.js';
 import { unionInstancedWorldAabb as unionInstanceBounds } from './scene-instance-bounds.js';
 import { DerivedMeshProvenance } from './scene-derived-mesh-provenance.js';
-import { forgetEmptyModelFrames, rebuildSceneBatches } from './scene-batch-rebuild.js';
+import { bucketModelIndex, forgetEmptyModelFrames, rebuildSceneBatches } from './scene-batch-rebuild.js';
 import { regroupStreamedBuckets, type FinalizeRegroup } from './scene-finalize-regroup.js';
 import { StreamingFragmentPieces, groupStreamingPieces } from './scene-fragment-pieces.js';
 import { perfCount, perfCounters, perfTally, type LoadTrace } from '@ifc-lite/load-trace';
@@ -90,31 +99,24 @@ import {
   INSTANCE_FLAG_HIDDEN,
 } from './instanced-render.js';
 import { translateInstanceRecord } from './scene-instance-translation.js';
+import { yieldToTask } from '@ifc-lite/data/yield';
 import { tombstoneInstanceRecords } from './instanced-tombstones.js';
 import { discardSceneGpuResourcesForRecovery, prepareSceneDeviceRecovery, repartitionHydratedRecoveryBucket, restoreSceneGpuResourcesAfterRecovery, type SceneDeviceRecoveryPreparation, type SceneRecoveryHost } from './scene-device-recovery.js';
 
-/** Consolidated per-bucket state — replaces six separate tracking maps. */
-interface BatchBucket {
-  key: string;                      // bucket key (color hash or "hash#N")
-  meshData: MeshData[];             // accumulated source mesh data
-  batchedMesh: BatchedMesh | null;  // built GPU batch (null during streaming)
-  vertexBytes: number;              // accumulated vertex buffer bytes
-  /** Fixed local frame. New pieces that cannot retain topology in this frame
-   * are routed to a precision overflow bucket before any f32 upload. */
-  frameOrigin?: [number, number, number];
+// The cold tier is prepared only for scenes with a persisted geometry provider.
+let coldResidency: typeof import('./scene-cold-residency.js') | undefined;
+let loadingColdResidency: Promise<void> | undefined;
+function prepareColdResidency(): Promise<void> {
+  return loadingColdResidency ??= import('./scene-cold-residency.js').then(module => { coldResidency = module; })
+    .catch(error => {
+      loadingColdResidency = undefined;
+      console.warn('[Scene] cold residency could not be loaded:', error);
+    });
 }
-
-/**
- * Release the GPU resources owned by a batch / mesh. Every
- * BatchedMesh and Mesh shares the same {vertex, index, optional
- * uniform} buffer layout, and forgetting any one of the three is a
- * GPU memory leak that won't surface until the user spends ten
- * minutes inside the viewer. Centralised here so callers don't
- * have to remember the cleanup sequence.
- *
- * Accepts the structural shape so it works for both BatchedMesh and
- * Mesh — they each carry the same buffer trio.
- */
+const coldResidencyDeps = {
+  selectEvictions, hashGeometry, copyMeshShell: (mesh: MeshData) => materializeCompactMeshes([copyMeshShell(mesh)])[0], repartitionHydratedRecoveryBucket, // a cache v29 compact member is f32 again
+  latticeSuffix: LATTICE_KEY_SUFFIX, vertexBytes: BATCH_CONSTANTS.BYTES_PER_VERTEX,
+};
 
 /**
  * One GPU-uploaded instanced template: unique geometry (slot-0 vertex + index
@@ -124,26 +126,14 @@ interface BatchBucket {
  */
 export type { InstancedTemplateGPU } from './scene-instance-types.js';
 const EMPTY_INSTANCED_TEMPLATES: readonly InstancedTemplateGPU[] = [];
-
 export { computeFlushChunkEnd } from './scene-flush.js';
-
-/** Run `task` in a fresh macrotask with no timer clamp (see finalizeStreamingAsync). */
-function yieldTask(task: () => void): void {
-  const channel = new MessageChannel();
-  channel.port1.onmessage = () => {
-    // An open port keeps a Node process alive.
-    channel.port1.close();
-    channel.port2.close();
-    task();
-  };
-  channel.port2.postMessage(null);
-}
-
+const sceneCodecDevices = new WeakMap<Scene, GPUDevice>(), freeSceneCodec = (s: Scene, d = sceneCodecDevices.get(s)): void => { gpuCodec?.free(d); };
 export class Scene {
   private meshes: Mesh[] = [];
   private batchedMeshes: BatchedMesh[] = [];                        // flat render array (rebuilt from buckets)
-  private buckets: Map<string, BatchBucket> = new Map();            // bucketKey -> consolidated bucket state
-  private meshDataBucket: Map<MeshData, BatchBucket> = new Map();   // reverse lookup: MeshData -> owning bucket
+  private readonly gpuBatches = new SceneGpuBatches();              // opt-in GPU-tessellated batches
+  private buckets: Map<string, PrecisionBucket> = new Map();            // bucketKey -> consolidated bucket state
+  private meshDataBucket: Map<MeshData, PrecisionBucket> = new Map();   // reverse lookup: MeshData -> owning bucket
   private derivedMeshProvenance = new DerivedMeshProvenance();
   private modelTranslations = new ModelTranslations();
   private meshDataMap: Map<number, MeshData[]> = new Map();         // Map expressId -> MeshData[] (for lazy buffer creation, accumulates multiple pieces)
@@ -165,6 +155,10 @@ export class Scene {
   private releasedMembership?: ReleasedMembershipHooks; private clearEpoch = 0; private replayEpoch = 0; // hooks: a released-scene recovery installs them; clear() moves clearEpoch (new content); every flat clear (reshape, recovery reset) moves replayEpoch (#10264)
   private triangleCounts = new SceneTriangleCounts();
   private geometryChanges = new GeometryChangeSignal();
+  constructor(
+    readonly requestRenderAfterInstanceRecovery?: () => void,
+    private readonly canPickSnapshot?: (withInstanced: boolean) => boolean,
+  ) {}
   private bumpPickGeometryRevision(): void { this.pickGeometryRevision++; this.geometryChanges.changed(); }
   onGeometryChange(listener: () => void): () => void { return this.geometryChanges.subscribe(listener); }
   private triangleCountHost() { return { instances: this.instancedEntityMap, templates: this.instancedTemplates }; }
@@ -269,13 +263,14 @@ export class Scene {
   private instancedHidden: Set<number> = new Set();               // currently hidden instanced express_ids (hide/isolate)
   private readonly tombstonedTemplates = new Set<number>();         // template slots holding a deleted entity's records (#10639)
   private instancedOverridden: Set<number> = new Set();            // currently colour-overridden instanced express_ids
-  private instancedGhosted: Set<number> = new Set();               // currently X-Ray ghosted instanced express_ids
+  private instancedGhosted = new Map<number, number>();            // instanced express_ids faded by X-Ray or a per-element alpha (#13179) -> written alpha
+  private readonly occurrenceWriter: OccurrenceColorWriter = { // the private writers, for writeOccurrenceColor
+    writeInstanceColor: (d, eid, c) => this.writeInstanceColor(d, eid, c), writeOriginalInstanceColors: (d, eid, a) => this.writeOriginalInstanceColors(d, eid, a) };
   // The colours the instanced channel was last overridden with. Ghosting reads
   // THIS rather than the flat path's `colorOverrides`: the two are set by
   // different calls and can diverge, and a fade must compose with whatever is
   // actually on the instance buffer.
   private instancedOverrideColors: ReadonlyMap<number, readonly [number, number, number, number]> | null = null;
-  private lastGhostAlpha = 1;                                      // alpha the active X-Ray fade was written with
   // Set when something OTHER than the ghost set changed the instance colour
   // bytes — a shard streaming in, or an override applied/dropped. The
   // membership diff cannot see those, so without this an occurrence can sit
@@ -318,7 +313,7 @@ export class Scene {
   private coldBuckets: Set<string> = new Set();                // CPU dropped, provider-restorable
   private dirtyBuckets: Set<string> = new Set();               // diverged from disk (recolour/move/remove)
   private coldRestoresInFlight: Map<string, Promise<void>> = new Map();
-  private hostOverBudgetWarned = false;
+  private readonly hostBudgetWarning = { emitted: false };
   private hostEnforceCountdown = 0;
   private readonly hostEvictionListeners = new Set<() => void>();
   // LOD1 builds (issue #1682 phase 5): off unless the app enables them.
@@ -326,19 +321,23 @@ export class Scene {
   // 12-byte quantized batch vertices (issue #1682 phase 6): off unless the
   // renderer probed its quantized pipelines and enabled it.
   private quantizedBatchesEnabled = false;
+  private quantizedProbes = 0;
   // True while a (possibly time-sliced) finalize rebuild is running. The
   // preamble clears streamingFragments synchronously, so hasStreamingFragments
   // alone under-reports "still settling" — settle-sensitive consumers
   // (post-load telemetry) must also check this.
   private finalizeInProgress = false;
-  private readonly snapshots = new SceneSnapshotLifecycle(this as unknown as SceneSnapshotHost);
+  private readonly snapshots = new SceneSnapshotLifecycle(this as unknown as SceneSnapshotHost, (withInstanced) => this.canPickSnapshot?.(withInstanced) === true);
   /** Meshes drawn from compact pages instead of buckets, and the way back (scene-compact.ts); null until `loadCompactPages` resolved and a mesh was queued. */
   private compact: SceneCompact | null = null;
+  private compactPages(): SceneCompact | null { return (this.compact ??= createCompactPages(this as unknown as SceneCompactHost)); } // also scene-snapshot-lifecycle.ts's host
   private nextSplitId: number = 0; // Monotonic counter for sub-bucket keys
   private nextBatchId: number = 0; // Monotonic counter for unique batch identifiers
   // Per-model shared origins keep all colours and highlights bit-coincident
   // without narrowing the distance between federated models into f32 vertices.
   private sharedFrameOrigins = new Map<number, [number, number, number]>();
+  /** Meshes whose bucket key ends in `LATTICE_KEY_SUFFIX`: the lattice would crumple their entity (#11444). */
+  private readonly offLattice = new WeakSet<MeshData>();
   private cachedMaxBufferSize: number = 0; // device.limits.maxBufferSize * safety factor (set on first use)
   private static readonly STREAMING_FRAGMENT_MAX_INDICES = 180_000;
   private static readonly STREAMING_FRAGMENT_MAX_VERTEX_BYTES = 8 * 1024 * 1024;
@@ -398,8 +397,13 @@ export class Scene {
   private geometryReleased: boolean = false;
   private ephemeralStreamingMode: boolean = false;
 
-  prepareDeviceRecovery(): SceneDeviceRecoveryPreparation { this.snapshots.onDeviceLost(); this.compact?.onDeviceLost(); this.keyedInstancing.seal(this as unknown as InstanceUploadHost); return prepareSceneDeviceRecovery(this as unknown as SceneRecoveryHost); }
-  discardGpuResourcesForRecovery(): void { this.keyedInstancing.seal(this as unknown as InstanceUploadHost); discardSceneGpuResourcesForRecovery(this as unknown as SceneRecoveryHost); this.bumpPickGeometryRevision(); this.fragmentPieces.retainOnly(this.streamingFragments); this.streamWork.clear(); /* its fragments are gone */ }
+  prepareDeviceRecovery(): SceneDeviceRecoveryPreparation {
+    const lostDirect = this.snapshots.hasDirect; this.snapshots.onDeviceLost(); this.compact?.onDeviceLost(); this.keyedInstancing.seal(this as unknown as InstanceUploadHost);
+    // Content awaiting a released rebuild or a GPU-only direct snapshot has no CPU piece.
+    if (lostDirect || this.releasedMembership?.awaitsRebuild(this)) return { ok: false, reason: 'cpu-geometry-released' };
+    return prepareSceneDeviceRecovery(this as unknown as SceneRecoveryHost);
+  }
+  discardGpuResourcesForRecovery(): void { this.keyedInstancing.seal(this as unknown as InstanceUploadHost); this.gpuBatches.clear(); discardSceneGpuResourcesForRecovery(this as unknown as SceneRecoveryHost); this.bumpPickGeometryRevision(); this.fragmentPieces.retainOnly(this.streamingFragments); this.streamWork.clear(); freeSceneCodec(this); /* its fragments are gone */ }
   restoreGpuResourcesAfterRecovery(device: GPUDevice, pipeline: RenderPipeline): void { this.keyedInstancing.seal(this as unknown as InstanceUploadHost); restoreSceneGpuResourcesAfterRecovery(this as unknown as SceneRecoveryHost, device, pipeline); this.bumpPickGeometryRevision(); }
 
   /**
@@ -419,19 +423,34 @@ export class Scene {
 
   /** Draw every compact mesh from buckets again (scene-compact.ts). Returns whether any moved. */
   demoteCompact(): boolean { return this.compact?.demote() ?? false; }
-
-  /** Every batch the frame draws: the buckets' and streaming fragments', then the compact pages. */
-  getBatchedMeshes(): BatchedMesh[] {
-    return this.compact?.withPages(this.batchedMeshes) ?? this.batchedMeshes;
+  /** Compact meshes drawn from pages, those a load decoded to buckets by reason, and the pages' counters (scene-compact.ts); null before the page code loaded. */
+  getCompactStats(): CompactSceneStats | null {
+    return this.snapshots.mergeCompactStats(this.compact && { paged: this.compact.meshCount, decodes: { ...this.compact.decodes }, pages: { ...this.compact.stats } });
   }
 
+  getBatchedMeshes(): BatchedMesh[] {
+    const live = this.compact?.withPages(this.batchedMeshes) ?? this.batchedMeshes;
+    return this.instancedVisible ? this.gpuBatches.appendTo(this.snapshots.withAdoptedCompact(live)) : this.snapshots.withAdoptedCompact(live);
+  }
+  addGpuTessellatedBatch(batch: BatchedMesh, entityBounds?: ReadonlyMap<number, BoundingBox>): void { if (this.gpuBatches.add(batch, () => this.nextBatchId++, entityBounds, this.modelTranslations)) this.bumpPickGeometryRevision(); }
+  hasGpuTessellatedBatches(): boolean { return this.gpuBatches.hasBatches(); }
+  isGpuTessellatedBatch(batch: BatchedMesh): boolean { return this.gpuBatches.contains(batch); }
+  getGpuTessellatedBatches(): readonly BatchedMesh[] { return this.gpuBatches.getBatches(); }
+  getGpuTessellatedEntityIds(): number[] { return this.gpuBatches.getEntityIds(); }
+  getGpuTessellatedEntityBounds(expressId: number, modelIndex?: number): BoundingBox | null { return this.gpuBatches.getEntityBoundsForModel(expressId, modelIndex); }
+  translateGpuTessellatedBatchEntity(batch: BatchedMesh, expressId: number, delta: readonly [number, number, number]): boolean { return this.gpuBatches.translateBatchEntity(batch, expressId, delta, this.modelTranslations); }
+  removeGpuTessellatedModel(modelIndex: number): boolean { if (!this.gpuBatches.removeModel(modelIndex)) return false; this.bumpPickGeometryRevision(); return true; }
+  getGpuEntityModelMatches(expressId: number, matchBox: (box: { min: readonly number[]; max: readonly number[] }) => boolean): (number | undefined)[] { return this.gpuBatches.matchingModelIndices(expressId, matchBox); }
+  private removeGpuEntity(expressId: number): boolean { if (!this.gpuBatches.removeEntity(expressId, this.modelTranslations)) return false; this.bumpPickGeometryRevision(); return true; }
+
   /** The shared local-frame origin all batches relativize against (null until
-   *  the first batch is built). Per-mesh highlight/picker VBOs replicate the
+   *  the first batch is built, unless `meshData` lies within the model frame's
+   *  reach: `sharedFrame`). Per-mesh highlight/picker VBOs replicate the
    *  batch's exact f32 path against this so they render bit-coincident. */
   getSharedFrameOrigin(modelIndex = 0, meshData?: MeshData): [number, number, number] | null {
     const placed = meshData ? this.derivedMeshProvenance.placedSourceFor(meshData, this.modelTranslations) : undefined;
     const bucket = placed ? this.meshDataBucket.get(placed) : undefined;
-    return bucket?.batchedMesh?.origin ?? bucket?.frameOrigin ?? this.modelTranslations.frameOrigin(this.sharedFrameOrigins.get(modelIndex) ?? null, modelIndex) ?? null;
+    return bucket?.batchedMesh?.origin ?? bucket?.frameOrigin ?? this.sharedFrame(modelIndex, placed ?? meshData ? [placed ?? meshData!] : []) ?? null;
   }
   /**
    * Enable/disable spatial chunk bucketing (issue #1682 phase 2). When set,
@@ -559,6 +578,11 @@ export class Scene {
   /** Wire the cold-storage source (v13 cache chunks). Null disables the tier. */
   setColdGeometryProvider(provider: ColdGeometryProvider | null): void {
     this.coldProvider = provider;
+    if (provider && !coldResidency) {
+      void prepareColdResidency().then(() => {
+        if (this.coldProvider === provider) this.enforceHostBudget();
+      }).catch(error => console.warn('[Scene] cold residency could not enforce the host budget:', error));
+    }
   }
 
   /**
@@ -584,6 +608,16 @@ export class Scene {
   setQuantizedBatches(enabled: boolean): void {
     this.quantizedBatchesEnabled = enabled;
     if (!enabled) this.compact?.demotePages(); // pages are 12-byte records: only the quantized pipelines draw them; the queue waits for the next drain
+    this.snapshots.setQuantizedEnabled(enabled);
+  }
+
+  get quantizedBatchesPending(): boolean { return this.quantizedProbes > 0; }
+
+  /** Hold queued compact meshes until this probe settles. Releasing a hold twice is safe. */
+  beginQuantizedProbe(): () => void {
+    this.quantizedProbes++;
+    let settled = false;
+    return () => { if (!settled) { settled = true; this.quantizedProbes--; } };
   }
 
   /** The draw origin of the textured drawable rendering `meshData`, or null
@@ -613,12 +647,12 @@ export class Scene {
     return { sharedOrigin: this.getSharedFrameOrigin(meshData.modelIndex, meshData), quantized: this.isMeshQuantized(meshData) };
   }
 
-  /** Whether THIS mesh's source batch renders quantized — drives the hydrated-mesh
-   *  lattice snap in createMeshFromData (an f32 batch must NOT snap). Same rule
-   *  as overlay/partial batches; global flag while unbucketed. */
+  /** Whether the batch drawing THIS mesh renders quantized — drives the hydrated-mesh lattice snap in createMeshFromData (an f32 batch must NOT
+   *  snap): its streaming fragment while one draws it (a fragment past the lattice range or #9068's collapse stays f32), else its bucket's batch.
+   *  Same rule as overlay/partial batches; global flag while neither exists. */
   isMeshQuantized(meshData: MeshData): boolean {
     const source = this.derivedMeshProvenance.placedSourceFor(meshData, this.modelTranslations);
-    return inheritedQuantization(this.quantizedBatchesEnabled, this.meshDataBucket.get(source)?.batchedMesh) !== 'off';
+    return inheritedQuantization(this.quantizedBatchesEnabled, this.fragmentPieces.fragmentOf(source) ?? this.meshDataBucket.get(source)?.batchedMesh) !== 'off';
   }
 
   /** Set (or clear) the HOST budget in bytes for bucket CPU geometry. */
@@ -628,7 +662,7 @@ export class Scene {
       return;
     }
     this.hostBudgetBytes = bytes;
-    this.hostOverBudgetWarned = false;
+    this.hostBudgetWarning.emitted = false;
   }
 
   /** Notify caches when CPU geometry is discarded; return an unsubscribe handle. */
@@ -662,64 +696,7 @@ export class Scene {
     if (this.geometryReleased || this.ephemeralStreamingMode) return;
     if (this.streamingFragments.length > 0 || this.finalizeInProgress) return; // see enforceGpuBudget
 
-    const residentBytes = this.getResidentCpuBytes();
-    if (residentBytes <= budget) return;
-
-    const shells: ResidencyShell[] = [];
-    for (const bucket of this.buckets.values()) {
-      const b = bucket.batchedMesh;
-      if (!b || b.gpuResident !== false) continue;             // hot buckets stay warm-skippable
-      if (bucket.meshData.length === 0) continue;              // already cold
-      if (bucket.key.includes('#')) continue;                  // overflow sub-bucket
-      if (this.dirtyBuckets.has(bucket.key) || this.fragmentPieces.forBatch(b)) continue; // diverged from disk, or outgrew its batch: a restore keyed by its ids drops the rest (#9270)
-      // Colour-merged meshes (per-vertex entityIds) are registered in
-      // meshDataMap under EVERY contained id; evicting only the primary id's
-      // entry would leave the typed arrays reachable (no memory freed) and a
-      // later restore would duplicate the object. Ineligible.
-      let colorMerged = false;
-      let bytes = 0;
-      for (const md of bucket.meshData) {
-        if (md.entityIds && md.entityIds.length > 0) { colorMerged = true; break; }
-        bytes += md.positions.byteLength + md.normals.byteLength + md.indices.byteLength;
-      }
-      if (colorMerged) continue;
-      shells.push({
-        key: bucket.key,
-        bytes,
-        lastDrawnFrame: this.lastDrawnFrame.getAnyUse(b.id) ?? -1, // a subset on screen keeps its pieces (#9050)
-      });
-    }
-    const evictKeys = selectEvictions(shells, residentBytes, budget, this.residencyFrame);
-    let evictedBytes = 0, evicted = false;
-    for (const key of evictKeys) {
-      const bucket = this.buckets.get(key);
-      if (!bucket || bucket.meshData.length === 0) continue;
-      for (const md of bucket.meshData) {
-        evictedBytes += md.positions.byteLength + md.normals.byteLength + md.indices.byteLength;
-        this.meshDataBucket.delete(md);
-        // Remove THIS object from the entity's piece list (identity match:
-        // other pieces of the entity may live in other, still-warm buckets).
-        const pieces = this.meshDataMap.get(md.expressId);
-        if (pieces) {
-          const idx = pieces.indexOf(md);
-          if (idx >= 0) pieces.splice(idx, 1);
-          if (pieces.length === 0) this.meshDataMap.delete(md.expressId);
-        }
-      }
-      bucket.meshData = []; // keeps the pick-geometry revision: these buckets no recent frame recorded drawing (#8998)
-      bucket.vertexBytes = 0;
-      this.coldBuckets.add(key);
-      evicted = true;
-    }
-    if (evicted) for (const listener of this.hostEvictionListeners) listener();
-    if (residentBytes - evictedBytes > budget && !this.hostOverBudgetWarned) {
-      this.hostOverBudgetWarned = true;
-      console.warn(
-        `[Scene] host residency budget ${(budget / 1048576).toFixed(0)}MB exceeded ` +
-        `(${((residentBytes - evictedBytes) / 1048576).toFixed(0)}MB CPU resident) — ` +
-        `remaining buckets are hot, dirty, or overflow sub-buckets. Rendering is unaffected.`
-      );
-    }
+    coldResidency?.evictColdBuckets(this as unknown as ColdResidencyHost, budget, this.hostBudgetWarning, coldResidencyDeps);
   }
 
   /**
@@ -730,6 +707,7 @@ export class Scene {
    * per-bucket restore path and leave those buckets cold.
    */
   async drainColdTier(): Promise<void> {
+    if (this.coldProvider && !coldResidency) await prepareColdResidency();
     if (this.coldBuckets.size === 0) return;
     for (const key of Array.from(this.coldBuckets)) {
       this.startColdRestore(key);
@@ -748,34 +726,10 @@ export class Scene {
     if (!bucket || !shell || !shell.bounds || !provider) return;
 
     const sourceBounds = this.modelTranslations.sourceDrawableBounds(shell)!;
-    const promise = provider
-      .loadMeshesInBounds(sourceBounds.min, sourceBounds.max)
-      .then((meshes) => {
-        // Re-validate: a clear()/finalize may have replaced the world.
-        const current = this.buckets.get(key);
-        if (!current || current !== bucket || !this.coldBuckets.has(key)) return;
-        const baseKey = this.baseColorKey(key);
-        const idSet = new Set(shell.expressIds);
-        const members = meshes.filter(
-          (m) => idSet.has(m.expressId) && this.bucketBaseKey(m) === baseKey
-        );
-        for (const source of members) {
-          const m = this.modelTranslations.placeMesh(source);
-          bucket.meshData.push(m);
-          bucket.vertexBytes += (m.positions.length / 3) * BATCH_CONSTANTS.BYTES_PER_VERTEX;
-          this.meshDataBucket.set(m, bucket);
-          this.addMeshData(m);
-        }
-        if (members.length > 0) {
-          this.coldBuckets.delete(key);
-          const restoredKeys = repartitionHydratedRecoveryBucket(this as unknown as SceneRecoveryHost, key, bucket, shell);
-          if (bucket.batchedMesh !== shell) this.dropPartialCacheForBatch(shell); // repartitioned: shell id retired
-          this.subsetResidency.requeueColdRestore(key, restoredKeys);
-        } else {
-          this.subsetResidency.warmOnly.delete(key);
-          console.warn(`[Scene] cold restore for ${key} found no members — bucket stays a shell`);
-        }
-      })
+    const residency = coldResidency;
+    if (!residency) return;
+    const promise = provider.loadMeshesInBounds(sourceBounds.min, sourceBounds.max)
+      .then(meshes => residency.restoreColdBucket(this as unknown as ColdResidencyHost, key, bucket, shell, meshes, coldResidencyDeps))
       .catch((err) => {
         console.warn('[Scene] cold restore failed (bucket stays cold, will retry on demand):', err);
       })
@@ -920,12 +874,13 @@ export class Scene {
    * spans 2^24 ids, which the entity colour table needs to rebuild a full id
    * from the 24-bit vertex lane (`entityIdAnchor`, entity-color-table.ts).
    */
-  private bucketBaseKey(meshData: MeshData, color?: [number, number, number, number]): string {
+  bucketBaseKey(meshData: MeshData, color?: [number, number, number, number], anchor?: ChunkAnchorSource): string {
     const source = this.modelTranslations.sourceMesh(meshData);
     // #5582: material is the mesh's OWN authored finish regardless of a
     // colour override — a recolour changes what a piece looks like, not
     // what it is physically made of.
-    const key = entityIdPageKey(source.expressId, bucketBaseKeyFor(source, this.colorKey(color ?? meshData.color, meshData.material), this.spatialChunking));
+    const key = entityIdPageKey(source.expressId, bucketBaseKeyFor(anchor ?? source, this.colorKey(color ?? meshData.color, meshData.material), this.spatialChunking))
+      + (this.offLattice.has(meshData) ? LATTICE_KEY_SUFFIX : '');
     return source.modelIndex ? `model${source.modelIndex}~${key}` : key;
   }
 
@@ -1077,25 +1032,26 @@ export class Scene {
    * multiple times would double-count its triangles in the BVH.
    */
   forEachMeshData(visit: (md: MeshData) => void): void {
+    // Keep the synchronous visitor's snapshot of instanced occurrences.
+    for (const piece of this.iterateFlatMeshData()) visit(piece);
+    if (!this.geometryReleased) for (const piece of this.getAllInstancedMeshData()) visit(piece);
+  }
+
+  *iterateMeshData(): IterableIterator<MeshData> {
+    yield* this.iterateFlatMeshData();
+    if (!this.geometryReleased) yield* this.iterateInstancedMeshData();
+  }
+  *iterateFlatMeshData(): IterableIterator<MeshData> {
     const seen = new Set<MeshData>();
     for (const pieces of this.meshDataMap.values()) {
       for (const piece of pieces) {
         if (seen.has(piece)) continue;
         seen.add(piece);
-        visit(piece);
-      }
-    }
-    // Instanced-only occurrences live in the shard, not meshDataMap, so full-
-    // geometry CPU consumers (e.g. the deviation BVH) would miss them. Materialize
-    // them lazily here — these copies are transient (the caller builds its BVH and
-    // discards them), so this does NOT retain the N full copies instancing avoids.
-    // Skipped after geometry release (templates freed). (#1238 review)
-    if (!this.geometryReleased) {
-      for (const piece of this.getAllInstancedMeshData()) {
-        visit(piece);
+        yield piece;
       }
     }
   }
+  *iterateInstancedPieces(): IterableIterator<SceneInstancedPiece> { if (!this.geometryReleased) yield* iterateInstancedPieces(this.instancedEntityMap, this.instancedTemplateCpu, this.instanceSuppression); }
 
   /** The pieces listed under `expressId`, across models, as stored (not split or copied). */
   getMeshDataPieceList(expressId: number): readonly MeshData[] | undefined { return this.meshDataMap.get(expressId); }
@@ -1137,17 +1093,35 @@ export class Scene {
     return colorKey(color, material);
   }
 
-  /** Whether `appendToBatches` refuses `meshData`: no topology-safe f32 frame holds it. */
-  refusesBucketPath(meshData: MeshData, topology: TopologyMemo = new TopologyMemo()): boolean {
-    const modelIndex = meshData.modelIndex ?? 0;
-    const shared = this.modelTranslations.frameOrigin(this.sharedFrameOrigins.get(modelIndex) ?? null, modelIndex);
-    return !topologySafeBatchOrigin([meshData], undefined, shared, undefined, topology);
+  /**
+   * Whether `appendToBatches` skips `meshData` (placed): its placed origin cannot be drawn (#12668).
+   * The origin alone decides: for one mesh with a drawable origin the authored frame shifts by exactly
+   * 0, so `topologySafeBatchOrigin` always finds a frame. Model bounds apply the same rule.
+   */
+  refusesBucketPath(meshData: MeshData, _topology?: TopologyMemo): boolean {
+    const o = meshData.origin;
+    return !drawableOrigin(o?.[0] ?? 0, o?.[1] ?? 0, o?.[2] ?? 0);
   }
 
   /**
-   * Append meshes to color batches incrementally
-   * Merges new meshes into existing color groups or creates new ones
-   *
+   * The shared frame `meshes` of `modelIndex` are framed in: the one its batches use, else, while it has none,
+   * the model's own (`MODEL_FRAME`, arrival-independent) when they lie within its reach, else none (the first
+   * batch's own frame becomes it, as before). Its translation added.
+   */
+  private sharedFrame(modelIndex: number, meshes: readonly MeshData[]): [number, number, number] | undefined {
+    const shared = this.sharedFrameOrigins.get(modelIndex);
+    if (shared) return this.modelTranslations.frameOrigin(shared, modelIndex);
+    const own = this.modelTranslations.frameOrigin(MODEL_FRAME, modelIndex)!;
+    return meshesNearFrame(meshes, own) ? own : undefined;
+  }
+
+  /** The f32 frame a new bucket would give `meshData`, or undefined when none holds it. */
+  private bucketFrame(meshData: MeshData, topology: TopologyMemo): [number, number, number] | undefined {
+    const modelIndex = meshData.modelIndex ?? 0;
+    return topologySafeBatchOrigin([meshData], undefined, this.sharedFrame(modelIndex, [meshData]), undefined, topology);
+  }
+
+  /**
    * STREAMING OPTIMIZATION: During streaming, creates lightweight "fragment"
    * batches from ONLY the new meshes instead of re-merging all accumulated
    * data. This reduces streaming from O(N²) to O(N). Call finalizeStreaming()
@@ -1156,14 +1130,13 @@ export class Scene {
   appendToBatches(meshDataArray: MeshData[], device: GPUDevice, pipeline: RenderPipeline, isStreaming: boolean = false, sourceCounted: boolean = false): void {
     // Only `queueMeshes` admits a compact mesh to a page: one appended directly is an ordinary f32 mesh here.
     meshDataArray = materializeCompactMeshes(materializeCompactMeshes(meshDataArray).map((mesh) => this.modelTranslations.placeMesh(mesh))); // a placed copy made while the mesh was paged is compact too
-    // One verdict per (mesh, frame) for the whole append: the validation below
-    // and bucket routing ask the same question about the same placed mesh.
+    // One verdict per (mesh, frame) for the whole append: bucket routing and
+    // the batch build ask the same question about the same placed mesh.
     const topology = isStreaming && !this.ephemeralStreamingMode ? this.streamWork.streamTopology() : new TopologyMemo(); // ephemeral keeps no geometry alive
-    // Validate every input before cancelling appearance work, publishing a
-    // bucket, or touching GPU state. A single impossible f32 frame must leave
-    // an already-valid scene usable and allow the next safe append.
-    for (const meshData of meshDataArray) {
-      if (this.refusesBucketPath(meshData, topology)) throw new Error('Unable to resolve a topology-safe GPU frame for mesh geometry.');
+    // Skip undrawable origins before changing scene state (#12668).
+    if (meshDataArray.length > 0) {
+      meshDataArray = filterRefusedMeshes(meshDataArray, (mesh) => this.refusesBucketPath(mesh));
+      if (meshDataArray.length === 0) return;
     }
     if (this.appearanceController) for (const part of meshDataArray) this.appearanceController.cancelFor(part.expressId);
     // Cache max buffer size on first call
@@ -1191,6 +1164,13 @@ export class Scene {
       }
     }
 
+    // Also while the pipeline probe is pending: the probe resolves when it resolves, and a mesh routed before it
+    // must land in the bucket it would have joined after it (requantizeEarlyBatches rebuilds those buckets).
+    if (this.quantizedBatchesEnabled || this.quantizedBatchesPending) markOffLattice(renderable, (mesh) => {
+      const base = this.bucketBaseKey(mesh), joining = this.buckets.get(this.activeBucketKey.get(base) ?? base);
+      const frame = joining?.frameOrigin ?? joining?.batchedMesh?.origin ?? this.bucketFrame(mesh, topology);
+      return frame && { base, frame };
+    }, this.offLattice);
     // Route each mesh into a size-aware bucket for its color (and, with
     // spatial chunking on, its grid cell)
     for (const meshData of renderable) {
@@ -1217,7 +1197,10 @@ export class Scene {
         this.addMeshData(meshData);
 
         // Non-streaming rebuilds now; streamed buckets wait for finalize.
-        if (isStreaming) this.streamedBucketKeys.add(bucketKey);
+        if (isStreaming) {
+          this.compact?.noteBucketWrite(meshData, baseKey);
+          this.streamedBucketKeys.add(bucketKey);
+        }
         else this.pendingBatchKeys.add(bucketKey);
       }
     }
@@ -1255,7 +1238,7 @@ export class Scene {
       dropPartial: batch => this.dropPartialCacheForBatch(batch),
     }, device, pipeline);
     this.batchedMeshes = [...this.buckets.values()].flatMap(bucket => bucket.batchedMesh ? [bucket.batchedMesh] : []);
-    forgetEmptyModelFrames(this.buckets, this.sharedFrameOrigins);
+    forgetEmptyModelFrames(this.buckets, this.sharedFrameOrigins, this.compact?.pagedModels());
   }
 
   /**
@@ -1299,7 +1282,7 @@ export class Scene {
       // Instanced-only entity (lives in the shard, not meshDataMap): without this
       // the GPU occurrence keeps rendering AND picking after delete/split. Tombstone
       // it on the GPU + drop its instanced state. (#1238 review)
-      return this.removeInstancedEntity(expressId);
+      const removedInst = this.removeInstancedEntity(expressId); return this.removeGpuEntity(expressId) || removedInst;
     }
 
     // Track which buckets need re-batching so we don't repeatedly
@@ -1366,7 +1349,7 @@ export class Scene {
     this.evictHighlightMeshes(expressId);
     // An entity can have BOTH flat meshes and instanced occurrences; clean up the
     // instanced side here too so a mixed entity doesn't keep ghost instances.
-    if (this.removeInstancedEntity(expressId)) removedDedicated = true;
+    if (this.removeInstancedEntity(expressId)) removedDedicated = true; if (this.removeGpuEntity(expressId)) removedDedicated = true;
     // True when at least one dedicated mesh was removed — covers
     // the case where a mesh was queued but not yet bucketed.
     return removedDedicated;
@@ -1387,7 +1370,7 @@ export class Scene {
     if (device && !this.instanceSuppression.has(expressId)) {
       // Must set the flag while the occurrence locations are still in the map.
       this.instancedHidden.add(expressId);
-      this.writeInstanceFlags(device, expressId);
+      this.writeInstanceFlags(device, expressId, false, true);
     }
     // Also with no device, where no flag write ran: the CPU record must carry the tombstone (#10639).
     tombstoneInstanceRecords(this.instancedTemplateCpu, occurrences);
@@ -1399,7 +1382,7 @@ export class Scene {
       this.bumpTemplateSelectedCount(expressId, -1);
     }
     this.instanceSuppression.forget(expressId);
-    this.instancedEntityMap.delete(expressId); this.instancedEntityRevision++; this.bumpPickGeometryRevision();
+    this.instancePool.removeOccurrences(occurrences.length); this.instancedEntityMap.delete(expressId); this.instancedEntityRevision++; this.bumpPickGeometryRevision();
     this.instancedSelected.delete(expressId);
     this.instancedHidden.delete(expressId);
     this.instancedOverridden.delete(expressId);
@@ -1456,9 +1439,10 @@ export class Scene {
     // instanced pass runs last and rebuilds that AABB from the moved occurrence
     // matrices, so a mixed flat+instanced entity never ends up with stranded
     // (null) instanced bounds.
-    const flatMoved = this.translateFlatMeshesForEntity(expressId, delta, beforeWrite);
-    const instancedMoved = this.translateInstancedEntity(expressId, delta);
-    return flatMoved || instancedMoved;
+    const flatMoved = this.translateFlatMeshesForEntity(expressId, delta, beforeWrite), instancedMoved = this.translateInstancedEntity(expressId, delta);
+    const gpuMoved = this.gpuBatches.translateEntity(expressId, delta, this.modelTranslations);
+    if (gpuMoved && !flatMoved && !instancedMoved && (delta[0] !== 0 || delta[1] !== 0 || delta[2] !== 0)) this.bumpPickGeometryRevision();
+    return flatMoved || instancedMoved || gpuMoved;
   }
 
   /**
@@ -1468,6 +1452,11 @@ export class Scene {
    * the mesh would keep its stale cell key, so the partial-batch piece
    * filter (which re-derives keys from CURRENT positions) would silently
    * drop it under hide/isolate. Same move mechanics as updateMeshColors.
+   *
+   * Also when the move took the mesh out of its bucket's f32 frame: routing
+   * admitted it there for where it was, and left in place the bucket's next
+   * rebuild finds no frame holding every member and throws "Unable to resolve
+   * a topology-safe GPU frame". Routed again, it joins a bucket that holds it.
    */
   private rebucketMovedMesh(meshData: MeshData, affectedKeys: Set<string>): void {
     const bucket = this.meshDataBucket.get(meshData);
@@ -1476,12 +1465,20 @@ export class Scene {
       // Moved geometry diverges from the cache entry — see markBucketDirty.
       this.markBucketDirty(bucket.key);
     }
-    if (!this.spatialChunking || !bucket) return;
+    if (!bucket) return;
+    const frame = bucket.frameOrigin ?? bucket.batchedMesh?.origin;
+    const stranded = frame !== undefined && !originPreservesTriangleTopology([meshData], frame);
+    if (!this.spatialChunking && !stranded) return;
 
     const newBaseKey = this.bucketBaseKey(meshData);
-    if (this.baseColorKey(bucket.key) === newBaseKey) return;
+    if (!stranded && this.baseColorKey(bucket.key) === newBaseKey) return;
 
     const newBucketKey = this.resolveActiveBucket(newBaseKey, meshData);
+    if (newBucketKey === bucket.key) {
+      // Routing kept it where it is (it fits the bucket's active frame after all): undo its byte count.
+      bucket.vertexBytes -= (meshData.positions.length / 3) * BATCH_CONSTANTS.BYTES_PER_VERTEX;
+      return;
+    }
     this.markBucketDirty(newBucketKey);
     // Swap-remove from the old bucket + decrement its byte accounting
     const idx = bucket.meshData.indexOf(meshData);
@@ -1667,8 +1664,9 @@ export class Scene {
    *  (#4890) — the placement helpers in scene-model-translation.ts read scene
    *  state through this narrow interface instead of the full `Scene`. */
   private translationScope() {
-    const batches = this.finalizeInProgress ? [...new Set([...this.batchedMeshes,
+    const baseBatches = this.finalizeInProgress ? [...new Set([...this.batchedMeshes,
       ...[...this.buckets.values()].flatMap((bucket) => bucket.batchedMesh ? [bucket.batchedMesh] : [])])] : this.batchedMeshes;
+    const batches = this.gpuBatches.appendTo(this.snapshots.withAllSnapshotBatches(baseBatches));
     return { translations: this.modelTranslations, pieces: this.meshDataMap,
       bounds: this.boundingBoxes, batches, meshes: this.meshes, textured: this.texturedMeshes,
       templates: this.instancedTemplates, cpu: this.instancedTemplateCpu, occurrences: this.instancedEntityMap,
@@ -1686,11 +1684,34 @@ export class Scene {
   /** Absolute workspace translation, renderer Y-up metres (#4226). */
   getModelTranslation(modelIndex: number) { return this.modelTranslations.get(modelIndex); }
   setModelTranslation(modelIndex: number, translation: readonly [number, number, number]): boolean {
-    this.compact?.demote({ modelIndex }); // pages cannot follow this: the model draws from buckets first
-    if (translation.some((v, i) => v !== this.modelTranslations.get(modelIndex)[i])) this.keyedInstancing.seal(this as unknown as InstanceUploadHost, modelIndex); // placement sizes records from instanceData
+    assertModelTranslation(modelIndex, translation); // a refused placement moves nothing, not even pages
+    // The viewer re-sends every model's placement on each geometry update: an unchanged one moves nothing, so its pages stay.
+    if (translation.some((v, i) => v !== this.modelTranslations.get(modelIndex)[i])) {
+      this.compact?.demote({ modelIndex }); // pages cannot follow this: the model draws from buckets first
+      this.keyedInstancing.seal(this as unknown as InstanceUploadHost, modelIndex); // placement sizes records from instanceData
+    }
+    const previous = this.modelTranslations.get(modelIndex);
     const changed = translateSceneModel(this.translationScope(), modelIndex, translation);
+    if (changed) { this.moveBucketFrames(modelIndex, previous, translation); this.gpuBatches.translateModelBounds(modelIndex, previous, translation); }
     this.dropOrphanedSuppressedBounds(); if (changed) this.bumpPickGeometryRevision();
     return changed;
+  }
+
+  /**
+   * A bucket's routing frame is a placed (world) point, like its batch origin, so it moves with its
+   * model. Left behind, routing judged later arrivals against a frame the bucket no longer draws in:
+   * a mesh admitted there could share no frame with the meshes already in the bucket, and the next
+   * rebuild threw "Unable to resolve a topology-safe GPU frame". The stream's topology verdicts
+   * were taken against the old placement too.
+   */
+  private moveBucketFrames(modelIndex: number, from: readonly [number, number, number], to: readonly [number, number, number]): void {
+    const delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]] as const;
+    for (const bucket of this.buckets.values()) {
+      if (!bucket.frameOrigin || bucketModelIndex(bucket.key) !== modelIndex) continue;
+      const [x, y, z] = bucket.frameOrigin;
+      bucket.frameOrigin = [x + delta[0], y + delta[1], z + delta[2]];
+    }
+    this.streamWork.forgetVerdicts();
   }
 
   /** Absolute workspace yaw, renderer Y-up radians about the render-frame
@@ -1699,9 +1720,12 @@ export class Scene {
    *  is rotated by the viewer's bake, not here. */
   getModelRotation(modelIndex: number): ModelYaw | null { return this.modelTranslations.getYaw(modelIndex); }
   setModelRotation(modelIndex: number, angle: number, pivot: readonly [number, number, number]): boolean {
-    this.compact?.demote({ modelIndex }); // pages cannot follow this: the model draws from buckets first
     const yaw: ModelYaw | null = angle === 0 ? null : { angle, px: pivot[0], pz: pivot[2] };
-    const was = this.modelTranslations.getYaw(modelIndex); if (was?.angle !== yaw?.angle || was?.px !== yaw?.px || was?.pz !== yaw?.pz) this.keyedInstancing.seal(this as unknown as InstanceUploadHost, modelIndex);
+    assertModelYaw(yaw); // a refused heading turns nothing, not even pages
+    if (!yawEqual(this.modelTranslations.getYaw(modelIndex), yaw)) { // unchanged: nothing turns, its pages stay
+      this.compact?.demote({ modelIndex }); // pages cannot follow this: the model draws from buckets first
+      this.keyedInstancing.seal(this as unknown as InstanceUploadHost, modelIndex);
+    }
     const changed = rotateSceneModelInstances(this.translationScope(), modelIndex, yaw);
     this.dropOrphanedSuppressedBounds(); if (changed) this.bumpPickGeometryRevision();
     return changed;
@@ -1824,7 +1848,7 @@ export class Scene {
    */
   queueMeshes(meshes: MeshData[]): void {
     this.triangleCounts.noteSources(meshes, true); this.geometryChanges.changed();
-    meshes = (this.compact ??= createCompactPages(this as unknown as SceneCompactHost))?.take(meshes) ?? materializeCompactMeshes(meshes);
+    meshes = this.compactPages()?.take(meshes) ?? materializeCompactMeshes(meshes);
     for (let i = 0; i < meshes.length; i++) {
       const fragments = this.splitMeshForStreaming(meshes[i]);
       for (let j = 0; j < fragments.length; j++) {
@@ -1893,7 +1917,8 @@ export class Scene {
    * @returns true if any meshes were processed (caller should render)
    */
   flushPending(device: GPUDevice, pipeline: RenderPipeline, budgetMs = 12, trace?: LoadTrace, deterministicUploads = false): boolean {
-    const compacted = this.compact?.drain(device, pipeline) ?? false;
+    const compacted = this.compact?.drain(device, pipeline, budgetMs) ?? false;
+    if (compacted && !this.snapshots.hydrating && this.compact && !this.compact.unsettled) this.snapshots.clearAdoptedCompactBatches();
     const result = flushQueuedMeshes(this.meshQueue, this.meshQueueReadIndex, (chunk, nextReadIndex) => {
       this.meshQueueReadIndex = nextReadIndex;
       this.appendToBatches(chunk, device, pipeline, true, true);
@@ -1925,7 +1950,7 @@ export class Scene {
         const modelIndex = chunk[0].modelIndex ?? 0;
         const fragment = this.createBatchedMesh(
           chunk, color, device, pipeline, undefined, undefined,
-          this.modelTranslations.frameOrigin(this.sharedFrameOrigins.get(modelIndex) ?? null, modelIndex) ?? this.buckets.get(key)?.frameOrigin, key,
+          this.sharedFrame(modelIndex, chunk) ?? this.buckets.get(key)?.frameOrigin, key,
         );
         this.batchedMeshes.push(fragment);
         this.streamingFragments.push(fragment); this.bumpPickGeometryRevision();
@@ -1952,20 +1977,21 @@ export class Scene {
    * re-grouped by their CURRENT colour.
    */
   finalizeStreaming(device: GPUDevice, pipeline: RenderPipeline): void {
-    this.compact?.settle(device, pipeline);
-    if (!this.hasStreamingFragments()) return;
+    this.compact?.settle(device, pipeline); if (!this.snapshots.hydrating && this.compact && !this.compact.unsettled && (this.compact.took || this.compact.size > 0)) this.snapshots.clearAdoptedCompactBatches();
+    this.instancePool.trim();
+    if (!this.hasStreamingFragments()) { freeSceneCodec(this, device); return; }
     this.finalizeInProgress = true;
     try {
       this.finalizeStreamingInner(device, pipeline);
     } finally {
       this.finalizeInProgress = false;
       this.streamingFragmentIndexBudget = Number.POSITIVE_INFINITY;
-      this.streamWork.endFinalize(); // the latest begun: finalizeStreamingInner's, as nothing else begins within this call
+      this.streamWork.endFinalize(); freeSceneCodec(this, device);
     }
   }
 
   private regroupStreamed(): FinalizeRegroup {
-    return regroupStreamedBuckets<BatchBucket>({
+    return regroupStreamedBuckets<PrecisionBucket>({
       buckets: this.buckets,
       meshDataBucket: this.meshDataBucket,
       activeBucketKey: this.activeBucketKey,
@@ -1979,7 +2005,7 @@ export class Scene {
       freshFrameOrigin: (md) => {
         const modelIndex = md.modelIndex ?? 0;
         return topologySafeBatchOrigin([md], undefined,
-          this.modelTranslations.frameOrigin(this.sharedFrameOrigins.get(modelIndex) ?? null, modelIndex),
+          this.sharedFrame(modelIndex, [md]),
           undefined, this.streamWork.topology ?? undefined);
       },
     });
@@ -2065,8 +2091,10 @@ export class Scene {
       trace?.end(span);
       return Promise.resolve();
     }
-    this.compact?.settle(device, pipeline);
-    if (!this.hasStreamingFragments()) { trace?.end(span); return Promise.resolve(); }
+    this.compact?.settle(device, pipeline); if (!this.snapshots.hydrating && this.compact && !this.compact.unsettled && (this.compact.took || this.compact.size > 0)) this.snapshots.clearAdoptedCompactBatches();
+    this.instancePool.trim();
+    // A compact load with no stream (all on pages, queued, or moved to buckets by the settle): no rebuild, but its armed capture ends here (`not-exact`).
+    if (!this.hasStreamingFragments()) { freeSceneCodec(this, device); if (this.compact?.took) this.snapshots.completeCapture(this.snapshots.beginFinalize(0), trace, span); trace?.end(span); return Promise.resolve(); }
     // Mark the rebuild as in-flight: the preamble empties streamingFragments
     // synchronously, so settle-sensitive consumers need this flag until the
     // time-sliced rebuild swaps the new batch array in.
@@ -2100,7 +2128,7 @@ export class Scene {
       // null for a freshly built bucket and, for a surviving bucket the
       // re-group added meshes to, the batch still drawn from the old array —
       // put back on failure, retired on success.
-      type Owned = { bucket: BatchBucket; previous: BatchedMesh | null; previousFrameOrigin?: [number, number, number]; batch: BatchedMesh | null };
+      type Owned = { bucket: PrecisionBucket; previous: BatchedMesh | null; previousFrameOrigin?: [number, number, number]; batch: BatchedMesh | null };
       const createdOwned: Owned[] = [];
       // Pending keys whose bucket ended up empty: deleted (and their batch
       // retired) at the swap, exactly as rebuildPendingBatches would.
@@ -2127,7 +2155,7 @@ export class Scene {
         scene.streamingFragments = [...oldFragments, ...scene.streamingFragments]; // + any streamed in meanwhile
         scene.batchedMeshes = oldBatches;
         scene.finalizeInProgress = false;
-        scene.streamWork.endFinalize(assembling);
+        scene.streamWork.endFinalize(assembling); freeSceneCodec(scene, device);
       }
 
       function processChunk(): void {
@@ -2154,7 +2182,7 @@ export class Scene {
             // setTimeout(0): nested timers clamp to >= 4 ms, idling a third of
             // every 8 ms slice; rAF and input still run between slices.
             if (performance.now() - chunkStart >= budgetMs) {
-              yieldTask(processChunk);
+              void yieldToTask().then(processChunk).catch(reject); // a throw from its own catch still settles
               return;
             }
           }
@@ -2179,7 +2207,7 @@ export class Scene {
           perfCount('render.finalize.batches', createdOwned.length);
           scene.finalizeInProgress = false;
           scene.streamingFragmentIndexBudget = Number.POSITIVE_INFINITY;
-          scene.streamWork.endFinalize(assembling);
+          scene.streamWork.endFinalize(assembling); freeSceneCodec(scene, device);
           scene.snapshots.completeCapture(claimed, trace, span);
           trace?.end(span, { batches: createdOwned.length, chunks });
           resolve();
@@ -2212,9 +2240,10 @@ export class Scene {
   }
 
   finishEphemeralStreaming(): void {
+    this.instancePool.trim();
     this.compact?.demote(); // pages cannot follow this: draw from buckets first
     this.snapshots.dropCapture();
-    this.streamWork.clear();
+    this.streamWork.clear(); freeSceneCodec(this);
     this.streamingFragmentIndexBudget = Number.POSITIVE_INFINITY; this.modelTranslations.forgetPlacements(); // before the early return: a rolled-back pass placed meshes too
     if (this.streamingFragments.length === 0) {
       this.ephemeralStreamingMode = false;
@@ -2237,7 +2266,7 @@ export class Scene {
     this.meshDataBucket = new Map();
     this.meshDataMap.clear(); this.bumpPickGeometryRevision();
     // Keep occurrence transforms for placement; release heavy template vertices.
-    releaseInstanceVertices(this.instancedTemplateCpu); this.instancePool.pool?.releaseCpuGeometry(); // the pool's draw groups held the same arrays
+    this.releaseInstancedCpuGeometry();
     this.activeBucketKey.clear();
     this.lastDrawnFrame.clear();
     this.residencyRestoreQueue.clear();
@@ -2249,6 +2278,7 @@ export class Scene {
     this.dropAllPartialCaches();
     this.geometryReleased = true;
     this.ephemeralStreamingMode = false;
+    for (const listener of this.hostEvictionListeners) listener();
   }
 
   /**
@@ -2299,7 +2329,7 @@ export class Scene {
     // 2. Clear the heavy data structures — typed arrays become GC-eligible
     this.meshDataMap.clear(); this.bumpPickGeometryRevision();
     // Keep occurrence transforms for placement; release heavy template vertices.
-    releaseInstanceVertices(this.instancedTemplateCpu); this.instancePool.pool?.releaseCpuGeometry(); // the pool's draw groups held the same arrays
+    this.releaseInstancedCpuGeometry();
     // Clear meshData arrays in each bucket (typed arrays become GC-eligible)
     // but keep the bucket shells so batchedMesh references remain valid
     for (const bucket of this.buckets.values()) {
@@ -2330,7 +2360,15 @@ export class Scene {
    * Whether JS geometry data has been released (GPU-resident mode).
    */
   isGeometryDataReleased(): boolean {
-    return this.geometryReleased;
+    // A released recovery's reset, and any reshape since, clears the flag: content awaiting its rebuild
+    // still reads released while it holds no CPU piece and a release would not refuse (#12259).
+    return this.geometryReleased || (this.releasedMembership?.awaitsRebuild(this) === true && this.holdsNoCpuPiece());
+  }
+
+  private holdsNoCpuPiece(): boolean {
+    return this.meshDataMap.size === 0 && !this.hasQueuedMeshes() && !this.compact?.meshCount
+      && this.pendingBatchKeys.size === 0 && this.streamingFragments.length === 0 && !this.instanceSuppression.retained
+      && this.instancedTemplateCpu.every((template) => !template || template.positions.length === 0);
   }
 
   /**
@@ -2454,13 +2492,19 @@ export class Scene {
    * Without it the batch is derived, and its `colorKey` is `ownerKey` (the bucket a
    * streaming fragment's pieces live in, with model/cell/id-page/`#N`) or else the bare
    * colour key (overlay / partial batches).
-   * @param quantization - 'auto' for bucket batches; derived batches pass `inheritedQuantization(source)` (#4832).
+   * @param quantization - Overrides the bucket policy for derived batches that inherit their source (#4832).
    */
   private createBatchedMesh(
     meshes: MeshData[], color: [number, number, number, number],
     device: GPUDevice, pipeline: RenderPipeline, bucketKey?: string,
-    quantization: BatchQuantization = this.quantizedBatchesEnabled ? 'auto' : 'off', frameOrigin?: [number, number, number], ownerKey?: string,
+    quantization?: BatchQuantization, frameOrigin?: [number, number, number], ownerKey?: string,
   ): BatchedMesh {
+    const key = bucketKey ?? ownerKey;
+    if (quantization === undefined) {
+      quantization = key && this.baseColorKey(key).endsWith(LATTICE_KEY_SUFFIX)
+        ? 'exact'
+        : this.quantizedBatchesEnabled ? 'auto' : 'off';
+    }
     // Keep main's model-local frame and translation registration while staging
     // every GPU allocation before publishing Scene state.
     const modelIndex = meshes[0]?.modelIndex ?? 0;
@@ -2468,14 +2512,14 @@ export class Scene {
     const origin = topologySafeBatchOrigin(
       meshes,
       frameOrigin ?? this.meshDataBucket.get(meshes[0])?.batchedMesh?.origin,
-      this.modelTranslations.frameOrigin(this.sharedFrameOrigins.get(modelIndex) ?? null, modelIndex),
+      this.sharedFrame(modelIndex, meshes),
       this.meshDataBucket.get(meshes[0])?.frameOrigin,
       this.ephemeralStreamingMode ? undefined : this.streamWork.topology ?? undefined,
     );
     if (!origin) throw new Error('Unable to resolve a topology-safe GPU frame for mesh geometry.');
     const onMerged = this.snapshots.mergedSink(bucketKey, this.nextBatchId);
     const fragmentOf = bucketKey === undefined && !this.ephemeralStreamingMode ? ownerKey : undefined;
-    let kept: ArrayBuffer | Float32Array | undefined; // a fragment's bytes, for a capture's assembled batch
+    let kept: ArrayBuffer | Float32Array | undefined; sceneCodecDevices.set(this, device); // a fragment's bytes, for a capture's assembled batch
     const result = (bucketKey !== undefined && this.streamWork.assemble(meshes, color, device, pipeline,
       { id: this.nextBatchId, colorKey: bucketKey, origin, quantized: quantization, lod: this.lodBuildsEnabled, onMerged, arenaCopySource: this.arenaCopySource }))
       || createSceneBatch(meshes, color, device, pipeline, {
@@ -2522,9 +2566,7 @@ export class Scene {
       activeKeys: this.activeBucketKey,
       coldKeys: this.coldBuckets,
       maxBufferSize: this.cachedMaxBufferSize,
-      sharedOrigin: this.modelTranslations.frameOrigin(
-        this.sharedFrameOrigins.get(modelIndex) ?? null, modelIndex,
-      ),
+      sharedOrigin: this.sharedFrame(modelIndex, [meshData]),
       nextSplitKey: () => `${baseColorKey}#${this.nextSplitId++}`,
     }, baseColorKey, meshData, topology);
   }
@@ -2696,13 +2738,14 @@ export class Scene {
   // Finished-scene snapshot (scene-snapshot-lifecycle.ts).
   sceneSnapshotPolicy(): string { return this.snapshots.policy(); }
   isSceneSnapshotHydrating(): boolean { return this.snapshots.hydrating; }
+  compactSnapshotSource() { return this.compact?.snapshotSource() ?? null; }
+  commitDirectSnapshot(adoption: object, modelIndex?: number): boolean { const ok = this.snapshots.commitDirect(adoption, modelIndex); if (ok) this.bumpPickGeometryRevision(); return ok; }
+  hasDirectSnapshot(): boolean { return this.snapshots.hasDirect; }
+  setDirectSnapshotHidden(hidden: boolean): boolean { const changed = this.snapshots.setDirectHidden(hidden); if (changed) { this.instancedVisibilityDirty = true; this.bumpPickGeometryRevision(); } return changed; }
+  clearDirectSnapshot(): void { if (this.snapshots.clearDirect(true)) { this.instancedVisibilityDirty = true; this.bumpPickGeometryRevision(); } }
   captureNextFinalize(onCaptured: SceneCaptureCallback, onDropped?: (reason: SceneCaptureDrop) => void): void { this.snapshots.captureNextFinalize(onCaptured, onDropped); }
   adoptSceneSnapshot(snapshot: SceneSnapshot, device: GPUDevice, pipeline: RenderPipeline): object | null { return this.snapshots.adopt(snapshot, device, pipeline); }
-  hydrateSceneSnapshot(adoption: object, meshes: readonly MeshData[]): boolean {
-    if (!this.snapshots.hydrate(adoption, meshes)) return false;
-    this.triangleCounts.noteSources(meshes); this.geometryChanges.changed();
-    return true;
-  }
+  hydrateSceneSnapshot(adoption: object, meshes: readonly MeshData[]): boolean { if (!this.snapshots.hydrate(adoption, meshes)) return false; this.triangleCounts.noteSources(meshes); this.geometryChanges.changed(); return true; }
   abandonSceneSnapshot(adoption: object): void { this.snapshots.abandon(adoption); }
 
   // ─── Colour overrides (#6076) ────────────────────────────────────────
@@ -2736,7 +2779,8 @@ export class Scene {
     this.entityColorTable.write(device, this.colorOverrides);
 
     // Instanced occurrences carry the override colour in their records; no-op without instanced data.
-    this.setInstancedColorOverrides(overrides);
+    // The copy too: X-Ray reads it every frame and must reach the flat verdict (#13209).
+    this.setInstancedColorOverrides(this.colorOverrides);
   }
 
   /** Clear all color overrides — instant, no batch rebuild needed. */
@@ -2783,17 +2827,10 @@ export class Scene {
   }
 
   /** Drop the colour table's GPU buffer (device-loss recovery host); `setColorOverrides` re-uploads it. */
-  releaseColorOverrideGpu(): void {
-    this.entityColorTable.releaseGpu();
-  }
+  releaseColorOverrideGpu(): void { this.entityColorTable.releaseGpu(); }
 
-  /**
-   * Clear scene
-   */
   /** Textured meshes (#961) for the renderer's dedicated textured sub-pass. */
-  getTexturedMeshes(): readonly TexturedMesh[] {
-    return this.texturedMeshes;
-  }
+  getTexturedMeshes(): readonly TexturedMesh[] { return this.texturedMeshes; }
 
   /**
    * GPU bytes currently held by the scene's mesh collections (issue #1682
@@ -2805,28 +2842,32 @@ export class Scene {
    * view: hiding does not free their buffers. O(collections) walk with no GPU
    * calls, intended for on-demand telemetry, not per-frame use.
    */
+  private externalGpuBytesProvider: (() => number) | null = null;
+  setExternalGpuBytesProvider(fn: (() => number) | null): void { this.externalGpuBytesProvider = fn; }
   getResidentGpuBytes(): ResidentGpuBytes {
     // GPU-driven instancing: the pool's source, state and compacted tables are instanced bytes too.
-    const pool = this.instancePool.gpuBytes();
+    const pool = this.instancePool.gpuBytes(); const ext = this.externalGpuBytesProvider?.() ?? 0;
+    const live = this.compact?.withPages(this.batchedMeshes) ?? this.batchedMeshes;
+    const batches = this.gpuBatches.appendTo(this.snapshots.withAllSnapshotBatches(live));
     const sum = sumResidentGpuBytes({
       // Evicted batches are metadata shells — their destroyed buffers still
       // report .size, so they must be excluded from the resident sum.
-      batches: this.getBatchedMeshes().filter((b) => b.gpuResident !== false),
+      batches: batches.filter((batch) => batch.gpuResident !== false),
       partialBatches: this.partialBatchCache.values(),
       meshes: this.meshes,
       textured: this.texturedMeshes,
       // Live templates only — freed slots are holes with destroyed buffers.
       instanced: this.liveInstancedTemplates,
     });
-    return pool > 0 ? { ...sum, instanced: sum.instanced + pool, total: sum.total + pool } : sum;
+    return (pool > 0 || ext > 0) ? { ...sum, instanced: sum.instanced + pool, batches: sum.batches + ext, total: sum.total + pool + ext } : sum;
   }
 
   /**
-   * Switch new instanced uploads to the GPU-driven pool (`gpu-instance-pool.ts`).
-   * Call before geometry streams in; templates already uploaded stay on the
-   * per-template path until the scene is cleared.
+   * Request the GPU-driven pool (`gpu-instance-pool.ts`): it engages once a load holds `minOccurrences` instanced
+   * occurrences (`scene-gpu-instancing.ts`). Call before geometry streams in; refused while templates exist.
    */
-  setGpuInstancing(enabled: boolean): boolean { return this.instancePool.setEnabled(enabled, this.instancedEntityMap.size > 0 || this.liveInstancedTemplates.length > 0); }
+  setGpuInstancing(enabled: boolean, minOccurrences?: number): boolean { return this.instancePool.setEnabled(enabled, this.instancedEntityMap.size > 0 || this.liveInstancedTemplates.length > 0, minOccurrences); }
+  getInstancingStats(): GpuInstancingStats & { occurrences: number; templates: number } { return { ...this.instancePool.stats(), occurrences: [...this.instancedEntityMap.values()].reduce((n, occurrences) => n + occurrences.length, 0), templates: this.liveInstancedTemplates.length }; }
   /** GPU pool: keep the hovered entity's occurrences past the contribution cull (hover outline). */
   setGpuPoolHover(id: number | null, model?: number): void { this.instancePool.setHover(id === null ? undefined : this.instancedEntityMap.get(id), (loc) => model === undefined || this.instancedTemplates[loc.templateIndex]?.modelIndex === model); }
 
@@ -2837,21 +2878,23 @@ export class Scene {
   gpuInstancePoolEnabled(): boolean { return this.instancePool.enabled && this.instancePool.pool !== null; }
 
   /** Device recovery: rebuild the pool on the replacement device (`SceneInstancePool.rebuild`). */
-  dropGpuInstancePool(): void { this.instancePool.disable(); } // the per-template path from here on
+  dropGpuInstancePool(): void { this.instancePool.disable(); this.instancedVisibilityDirty = true; this.instancedHidden.clear(); } // the per-template path from here on
   rebuildGpuInstancePool(device: GPUDevice, radiiBySlot: ReadonlyMap<number, Float32Array>): void {
     this.instancePool.rebuild(device, this.instancedTemplates, this.instancedTemplateCpu, this.instancedEntityMap, radiiBySlot);
     this.instancedVisibilityDirty = true;
   }
 
   setInstancedVisible(visible: boolean): void {
+    if (this.instancedVisible === visible) return;
     this.instancedVisible = visible;
+    this.bumpPickGeometryRevision();
   }
 
   /** GPU-instancing templates for the renderer's instanced draw pass. Empty when
    *  hidden (Types view mode) so the draw loop skips it. */
   getInstancedTemplates(): readonly InstancedTemplateGPU[] {
     if (!this.instancedVisible) return EMPTY_INSTANCED_TEMPLATES;
-    return this.liveInstancedTemplates;
+    return this.snapshots.filterVisibleInstanced(this.liveInstancedTemplates);
   }
 
   /** Rebuild the compacted live-template view after a slot add/remove. */
@@ -2904,8 +2947,7 @@ export class Scene {
     for (let i = 0; i < this.instancedTemplates.length; i++) {
       const t = this.instancedTemplates[i];
       if (!t || t.modelIndex !== modelIndex) continue;
-      destroyInstancedTemplateGpu(t);
-      this.instancePool.pool?.removeTemplate(i);
+      destroyInstancedTemplateGpu(t, this.instancePool.removeTemplate(i, t.instanceCount)); // keeps a base mesh other pool group members draw
       this.instancedTemplates[i] = undefined;
       this.instancedTemplateCpu[i] = undefined;
       freed.add(i);
@@ -2916,7 +2958,7 @@ export class Scene {
 
     for (const [eid, occurrences] of this.instancedEntityMap) {
       const kept = occurrences.filter((o) => !freed.has(o.templateIndex));
-      if (kept.length === occurrences.length) continue;
+      if (kept.length === occurrences.length) continue; this.instancePool.removeOccurrences(occurrences.length - kept.length);
       if (kept.length > 0) {
         this.instancedEntityMap.set(eid, kept);
         // Shared id: some occurrences survive in another model. The cached box
@@ -3010,6 +3052,8 @@ export class Scene {
     }
     this.instancedDevice = device; this.bumpPickGeometryRevision(); // cached for per-instance selection/overlay writeBuffer
     const prepared = prepareInstancedRender(shard);
+    const host = this as unknown as PoolEngageHost;
+    if (this.instancePool.wantsEngage(prepared.reduce((n, t) => n + t.instanceCount, 0))) engageGpuInstancePool(host, device); // a requested pool crossed its threshold
     // Selected ids whose occurrences arrived in THIS shard (selection recorded
     // before the shard streamed in) — their flags are written after upload.
     const lateSelectedEids = new Set<number>();
@@ -3018,18 +3062,22 @@ export class Scene {
     // catch-up cannot cover this — a shard-only streaming event never moves the
     // geometry counter it keys on.
     const lateOverriddenEids = new Set<number>();
-    const late = { selected: lateSelectedEids, overridden: lateOverriddenEids }, host = this as unknown as InstanceUploadHost;
+    const late = { selected: lateSelectedEids, overridden: lateOverriddenEids };
     // Keyed records (global instance plan) join one model-wide slot per key; the rest upload one template each.
     // Keyed slots and the GPU instance pool are separate opt-ins; with the pool on, records upload as before.
     const keyedEligible = !!shard.templateKeys && !this.instancePool.enabled && this.modelTranslations.get(modelIndex).every((v) => v === 0) && !this.modelTranslations.getYaw(modelIndex);
     const routed = this.keyedInstancing.route(shard, prepared, modelIndex, keyedEligible);
     const previousSize = this.instancedEntityMap.size;
+    sceneCodecDevices.set(this, device); const batch = this.instancePool.enabled ? undefined : getGpuCodecFor(device)?.inst(device, createStaticGpuBuffer, createInstancedRteDeltaStream);
+    const epoch = this.clearEpoch;
+    if (batch) this.instancePool.trackUpload(batch, () => {
+      if (epoch === this.clearEpoch && device === this.instancedDevice && this.instancePool.wantsEngage(0)) { engageGpuInstancePool(host, device); this.requestRenderAfterInstanceRecovery?.(); }
+    });
     try {
-      for (const keyed of routed.keyed) this.keyedInstancing.append(host, device, keyed, modelIndex, late);
-      for (const t of routed.plain) uploadInstancedTemplate(host, device, t, modelIndex, late);
-    } finally {
-      if (this.instancedEntityMap.size !== previousSize) this.instancedEntityRevision++;
-    }
+      for (const keyed of routed.keyed) this.keyedInstancing.append(host, device, keyed, modelIndex, late, batch);
+      for (const t of routed.plain) uploadInstancedTemplate(host, device, t, modelIndex, late, batch);
+      batch?.finish();
+    } catch (err) { batch?.abort(); throw err; } finally { if (this.instancedEntityMap.size !== previousSize) this.instancedEntityRevision++; }
     this.refreshLiveInstancedTemplates();
     // Write the selected flag for ids whose occurrences arrived after the
     // selection was recorded (idempotent for their pre-existing occurrences),
@@ -3040,7 +3088,7 @@ export class Scene {
     // Paint ids whose override predates their occurrences.
     for (const eid of lateOverriddenEids) {
       const rgba = this.instancedOverrideColors?.get(eid);
-      if (rgba) this.writeInstanceColor(device, eid, composeInstancedOverrideColor(rgba, this.instancedGhosted.has(eid), this.lastGhostAlpha));
+      if (rgba) writeOccurrenceColor(this.occurrenceWriter, device, eid, rgba, this.instancedGhosted.get(eid));
     }
     // New occurrences default to flags=0 (visible). Force the next setInstancedVisibility
     // to recompute so an already-active isolate/hide also applies to geometry that
@@ -3056,8 +3104,8 @@ export class Scene {
   /** Drawn templates holding an occurrence of `expressId` (in `modelIndex` if given), for the hover outline (#5745). */
   getInstancedTemplatesOf(expressId: number, modelIndex?: number): InstancedTemplateGPU[] {
     if (!this.instancedVisible) return [];
-    const slots = new Set((this.instancedEntityMap.get(expressId) ?? []).map((o) => o.templateIndex));
-    return [...slots].flatMap((s) => { const t = this.instancedTemplates[s]; return t && (modelIndex === undefined || t.modelIndex === modelIndex) ? [t] : []; });
+    const hidden = this.snapshots.directHiddenModelIndices();
+    return [...new Set((this.instancedEntityMap.get(expressId) ?? []).map((o) => o.templateIndex))].flatMap((s) => { const t = this.instancedTemplates[s]; return t && (!hidden || !hidden.has(t.modelIndex)) && (modelIndex === undefined || t.modelIndex === modelIndex) ? [t] : []; });
   }
   /** True when `expressId` has a GPU-instanced occurrence. */
   isInstancedEntity(expressId: number): boolean {
@@ -3077,7 +3125,8 @@ export class Scene {
 
   /** All instanced occurrence express_ids (for CPU consumers that enumerate geometry,
    *  e.g. the raycast-engine and exporters). */
-  *getInstancedEntityIds(): IterableIterator<number> {
+  *getInstancedEntityIds(drawnPassOnly = false): IterableIterator<number> {
+    if (drawnPassOnly && !this.instancedVisible) return;
     for (const id of this.instancedEntityMap.keys()) if (!this.instanceSuppression.has(id)) yield id;
   }
 
@@ -3094,13 +3143,12 @@ export class Scene {
    *  retained — for one-shot full-geometry consumers (glTF / IFC5 export) that must
    *  include the instanced occurrences absent from geometryResult.meshes. Returns []
    *  when no instanced data is loaded or after geometry release (templates freed). */
-  getAllInstancedMeshData(): MeshData[] {
-    const out: MeshData[] = [];
+  getAllInstancedMeshData(): MeshData[] { return Array.from(this.iterateInstancedMeshData()); }
+  private *iterateInstancedMeshData(): IterableIterator<MeshData> {
     for (const eid of this.instancedEntityMap.keys()) {
       const pieces = this.getInstancedMeshDataPieces(eid);
-      if (pieces) out.push(...pieces);
+      if (pieces) yield* pieces;
     }
-    return out;
   }
 
   /** World-space AABB for an instanced occurrence (union over its occurrences),
@@ -3110,15 +3158,27 @@ export class Scene {
     return this.boundingBoxes.get(expressId) ?? null;
   }
 
-  /** Lazily materialize per-occurrence world-space MeshData for an instanced entity
-   *  (template geometry × each occurrence's matrix). NOT retained — built on demand
-   *  for CPU consumers that need triangles (exact raycast / measure / section-face /
-   *  export). Returns undefined if the id is not instanced. */
-  getInstancedMeshDataPieces(expressId: number): MeshData[] | undefined {
+  *snapOccurrences() {
+    if (!this.instancedVisible) return;
+    const hidden = this.snapshots.directHiddenModelIndices();
+    for (const [expressId, occurrences] of this.instancedEntityMap) {
+      for (const location of occurrences) {
+        const template = this.instancedTemplateCpu[location.templateIndex];
+        yield template && !this.instanceSuppression.has(expressId) && !hidden?.has(this.instancedTemplates[location.templateIndex]?.modelIndex ?? -1)
+          ? { expressId, template, location } : null;
+      }
+    }
+  }
+
+  /** Lazily materialize per-occurrence world-space MeshData for an instanced entity (not retained). */
+  getInstancedMeshDataPieces(expressId: number, excludeModels?: ReadonlySet<number> | null): MeshData[] | undefined {
     const occ = this.instancedEntityMap.get(expressId);
     if (!occ || occ.length === 0 || this.instanceSuppression.has(expressId)) return undefined;
-    return materializeInstances(expressId, occ, this.instancedTemplateCpu);
+    const kept = excludeModels ? occ.filter((o) => !excludeModels.has(this.instancedTemplates[o.templateIndex]?.modelIndex ?? -1)) : occ;
+    return kept.length > 0 ? materializeInstances(expressId, kept, this.instancedTemplateCpu) : undefined;
   }
+  getInstancedClashSnapshot(): InstancedClashSnapshot { return this.geometryReleased ? EMPTY_INSTANCED_CLASH_SNAPSHOT : { templates: this.instancedTemplateCpu, entityMap: this.instancedEntityMap, isSuppressed: (id: number) => this.instanceSuppression.has(id) }; }
+  getVisibleInstancedMeshDataPieces(expressId: number): MeshData[] | undefined { return this.getInstancedMeshDataPieces(expressId, this.snapshots.directHiddenModelIndices()); }
 
   /**
    * Per-instance SELECTION: highlight the occurrences of `expressIds` by setting
@@ -3134,17 +3194,8 @@ export class Scene {
     // (the common orbit case, especially the empty set) so we skip both the per-frame
     // writeBuffer loops AND the `new Set(...)` allocation — equal sizes + full
     // containment ⇒ set equality. The item filter is cheap to compare directly.
-    let changed = expressIds.size !== this.instancedSelected.size;
-    if (!changed) {
-      for (const eid of expressIds) {
-        if (!this.instancedSelected.has(eid)) {
-          changed = true;
-          break;
-        }
-      }
-    }
     const itemFilterChanged = itemFilterExpressId !== this.instancedSelectedItemExpressId || itemFilterItemId !== this.instancedSelectedItemId;
-    if (!changed && !itemFilterChanged) return;
+    if (!itemFilterChanged && entityIdSetsEqual(expressIds, this.instancedSelected)) return;
     // Re-derive the combined flag lane (selected | hidden) for every occurrence whose
     // selected-membership flips, so we never clobber the hidden bit.
     const prev = this.instancedSelected;
@@ -3214,33 +3265,21 @@ export class Scene {
     ) {
       return;
     }
-    this.instancedVisibilityDirty = false;
+    const refresh = this.instancedVisibilityDirty; this.instancedVisibilityDirty = false;
     this.lastInstancedVisibilityVersion = visibilityVersion;
-    if (this.instancePool.pool) { this.instancePool.applyVisibility(this.instancedEntityMap, hiddenIds, isolatedIds); return; }
-    // Recompute the effective hidden set over all instanced occurrences and diff vs
-    // the current one; only flips touch the GPU buffer.
+    const pooled = this.instancePool.pool !== null;
+    if (pooled) this.instancePool.applyVisibility(this.instancedEntityMap, hiddenIds, isolatedIds, this.instancedTemplates, this.snapshots.directHiddenModelIndices());
     const next = new Set<number>();
-    for (const eid of this.instancedEntityMap.keys()) {
-      if (!isEntityVisible(eid, hiddenIds, isolatedIds)) next.add(eid);
-    }
+    for (const eid of this.instancedEntityMap.keys()) if (!isEntityVisible(eid, hiddenIds, isolatedIds)) next.add(eid);
     // Fast-path: unchanged hidden set → nothing to write.
-    let changed = next.size !== this.instancedHidden.size;
-    if (!changed) {
-      for (const eid of next) {
-        if (!this.instancedHidden.has(eid)) {
-          changed = true;
-          break;
-        }
-      }
-    }
-    if (!changed) return;
+    if (!refresh && entityIdSetsEqual(next, this.instancedHidden)) return;
     const prev = this.instancedHidden;
     this.instancedHidden = next;
     for (const eid of prev) {
-      if (!next.has(eid)) this.writeInstanceFlags(device, eid);
+      if (!next.has(eid)) this.writeInstanceFlags(device, eid, pooled);
     }
     for (const eid of next) {
-      if (!prev.has(eid)) this.writeInstanceFlags(device, eid);
+      if (refresh || !prev.has(eid)) this.writeInstanceFlags(device, eid, pooled);
     }
   }
 
@@ -3252,20 +3291,20 @@ export class Scene {
   setInstancedColorOverrides(
     overrides: ReadonlyMap<number, readonly [number, number, number, number]> | null,
   ): void {
-    const device = this.instancedDevice;
-    if (!device || this.instancedTemplates.length === 0) return;
     const next = overrides ?? new Map<number, readonly [number, number, number, number]>();
-    for (const eid of this.instancedOverridden) {
-      if (!next.has(eid)) this.restoreInstanceColor(device, eid);
+    // Before the first shard there is nothing to paint, but the map is still recorded:
+    // the first shard paints from it and the X-Ray plan reads it (#3890, #13209).
+    const device = this.instancedTemplates.length > 0 ? this.instancedDevice : null;
+    if (device) {
+      for (const eid of this.instancedOverridden) {
+        if (!next.has(eid)) this.restoreInstanceColor(device, eid);
+      }
+      for (const [eid, rgba] of next) writeOccurrenceColor(this.occurrenceWriter, device, eid, rgba, this.instancedGhosted.get(eid));
     }
-    let hasTransparent = false;
-    for (const [eid, rgba] of next) {
-      this.writeInstanceColor(device, eid, composeInstancedOverrideColor(rgba, this.instancedGhosted.has(eid), this.lastGhostAlpha));
-      // Instanced occurrences are opaque by partition; only an override can drop alpha
-      // below the cutoff (lens-ghost / x-ray / compare). Track it so the renderer runs
-      // the transparent instanced sub-pass only when something is actually translucent.
-      if (rgba[3] < OPAQUE_ALPHA_CUTOFF) hasTransparent = true;
-    }
+    // Instanced occurrences are opaque by partition; only an override can drop alpha
+    // below the cutoff (lens-ghost / x-ray / compare). Track it so the renderer runs
+    // the transparent instanced sub-pass only when something is actually translucent.
+    const hasTransparent = [...next.values()].some((rgba) => rgba[3] < OPAQUE_ALPHA_CUTOFF);
     this.instancedOverridden = new Set(next.keys());
     this.instancedOverrideColors = next.size > 0 ? next : null;
     this.instancedHasTransparent = hasTransparent;
@@ -3291,8 +3330,6 @@ export class Scene {
    * model's templates are removed (slots are not reclaimed).
    */
   instancedMayDiscard(): boolean {
-    // The pool compacts hidden, suppressed and tombstoned occurrences out; only opacity routing discards.
-    if (this.instancePool.pool) return this.hasTransparentInstances();
     return this.instancedHidden.size > 0 || this.tombstonedTemplates.size > 0 || this.instanceSuppression.retained || this.hasTransparentInstances();
   }
 
@@ -3307,11 +3344,10 @@ export class Scene {
    * (#2606). The Cesium world view had already started doing this correctly
    * (#2591), which is what surfaced the gap.
    *
-   * Composes with colour overrides instead of clobbering them: a ghosted
-   * occurrence keeps its override's RGB and takes the ghost alpha, and
-   * restoring re-applies the override rather than the original colour. The two
-   * channels share the instance colour bytes, so whichever wrote last would
-   * otherwise win.
+   * Composes with colour overrides instead of clobbering them: a deliberate
+   * one stays solid (`isDeliberateOverride`, #13209), and restoring re-applies
+   * the override rather than the original colour. The two channels share the
+   * instance colour bytes, so whichever wrote last would otherwise win.
    *
    * `ghostExceptIds == null` means no X-Ray: everything ghosted is restored.
    */
@@ -3319,17 +3355,16 @@ export class Scene {
     ghostExceptIds: ReadonlySet<number> | null | undefined,
     selectedIds: ReadonlySet<number> | null | undefined,
     ghostAlpha: number,
+    overrides?: ReadonlyMap<number, number> | null, // per-element alphas (#13179); an entry beats the ghost alpha, as on the flat path
   ): void {
     const device = this.instancedDevice;
     if (!device || this.instancedTemplates.length === 0) return;
 
     const { next, toFade, toRestore, changed } = planInstancedGhosting({
-      ghostExceptIds,
-      selectedIds,
-      instancedIds: this.instancedEntityMap.keys(),
+      ghostExceptIds, overrides, selectedIds, colorOverrides: this.instancedOverrideColors,
+      instancedIds: this.instancedEntityMap,
       current: this.instancedGhosted,
       ghostAlpha,
-      lastGhostAlpha: this.lastGhostAlpha,
       dirty: this.instancedGhostDirty,
     });
     if (!changed) return;
@@ -3338,33 +3373,31 @@ export class Scene {
       // Back to whatever owns the colour now: an override if one is active,
       // otherwise the occurrence's baked colour.
       const override = this.instancedOverrideColors?.get(eid);
-      if (override) this.writeInstanceColor(device, eid, override);
-      else this.restoreInstanceColor(device, eid);
+      if (override) writeOccurrenceColor(this.occurrenceWriter, device, eid, override, undefined); else this.restoreInstanceColor(device, eid);
     }
 
     for (const eid of toFade) {
-      const override = this.instancedOverrideColors?.get(eid);
-      if (override) this.writeInstanceColor(device, eid, [override[0], override[1], override[2], ghostAlpha]);
-      else this.writeOriginalInstanceColors(device, eid, ghostAlpha);
+      writeOccurrenceColor(this.occurrenceWriter, device, eid, this.instancedOverrideColors?.get(eid), next.get(eid) ?? ghostAlpha);
     }
 
     this.instancedGhosted = next;
-    this.lastGhostAlpha = ghostAlpha;
     this.instancedGhostDirty = false;
-    this.instancedGhostTransparent = next.size > 0 && ghostAlpha < OPAQUE_ALPHA_CUTOFF;
+    this.instancedGhostTransparent = next.size > 0; // the plan keeps only alphas below OPAQUE_ALPHA_CUTOFF
   }
 
   /** Write the combined flag lane (selected | hidden) for every occurrence of `eid`
    *  (shares one u32 lane at INSTANCE_FLAGS_OFFSET, so both bits are folded here).
    *  #4382: for the item-filtered eid, selected narrows per-occurrence to
    *  `loc.itemId === instancedSelectedItemId` instead of one shared word. */
-  private writeInstanceFlags(device: GPUDevice, eid: number): void {
+  private writeInstanceFlags(device: GPUDevice, eid: number, directOnly = false, tombstone = false): void {
     const locs = this.instancedEntityMap.get(eid);
     if (!locs) return;
-    const hiddenBit = this.instancedHidden.has(eid) || this.instanceSuppression.has(eid) ? INSTANCE_FLAG_HIDDEN : 0;
+    const suppressed = tombstone || this.instanceSuppression.has(eid);
     const eidSelected = this.instancedSelected.has(eid);
     const itemRestricted = eidSelected && eid === this.instancedSelectedItemExpressId;
     for (const loc of locs) {
+      const hiddenBit = suppressed || (!(this.instancePool.pool && (loc.poolIndex ?? -1) >= 0) && this.instancedHidden.has(eid)) ? INSTANCE_FLAG_HIDDEN : 0;
+      if (directOnly && (loc.poolIndex ?? -1) >= 0) continue;
       const selectedBit = itemRestricted
         ? (loc.itemId === this.instancedSelectedItemId ? INSTANCE_FLAG_SELECTED : 0)
         : (eidSelected ? INSTANCE_FLAG_SELECTED : 0);
@@ -3417,134 +3450,31 @@ export class Scene {
    *  image was NOT resolved (missing zip sibling) renders as ordinary
    *  flat-colour geometry instead. */
   private static hasRenderableTexture(meshData: MeshData): boolean {
-    return Boolean(meshData.uvs) &&
-      Boolean(meshData.texture || (meshData.textureRef && meshData.textureBitmap));
+    return isRenderableTexturedMesh(meshData);
   }
 
   private createTexturedMesh(meshData: MeshData, device: GPUDevice, pipeline: RenderPipeline): void {
-    const tex = meshData.texture;
-    const ref = meshData.textureRef;
-    const bitmap = meshData.textureBitmap;
-    const interleaved = interleaveTexturedVertices(meshData);
-    if (!interleaved || !(tex || (ref && bitmap))) return;
-    this.texturedDevice = device; // reused by translateMeshesForEntity re-upload
-
-    let vertexBuffer: GPUBuffer | undefined;
-    let indexBuffer: GPUBuffer | undefined;
-    let uniformBuffer: GPUBuffer | undefined;
-    let texture: GPUTexture | undefined;
-    let sharedTextureKey: number | undefined;
-    try {
-      vertexBuffer = device.createBuffer({
-        size: interleaved.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-      });
-      device.queue.writeBuffer(vertexBuffer, 0, interleaved);
-
-      indexBuffer = device.createBuffer({
-        size: meshData.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-      });
-      device.queue.writeBuffer(indexBuffer, 0, meshData.indices);
-
-      if (tex) {
-        // Share room-decoded pixels across surfaces and streaming fragments (#4232).
-        texture = this.rgbaTexturePool.acquire(tex, device);
-      } else {
-        // #1781: external image texture — the viewer decoded the `.ifcZIP`
-        // sibling to an ImageBitmap once per textureId; upload it ONCE and share
-        // the GPU texture across every mesh sampling it (real files map one
-        // 4096² image from dozens of face sets — per-mesh copies would be GBs).
-        const refKey = ref!.textureId;
-        const bmp = bitmap!;
-        let entry = this.sharedTextures.get(refKey);
-        if (!entry) {
-          const gpuTex = device.createTexture({
-            size: { width: bmp.width, height: bmp.height },
-            format: 'rgba8unorm',
-            // RENDER_ATTACHMENT is required by copyExternalImageToTexture.
-            usage:
-              GPUTextureUsage.TEXTURE_BINDING |
-              GPUTextureUsage.COPY_DST |
-              GPUTextureUsage.RENDER_ATTACHMENT,
-          });
-          texture = gpuTex; // Owned locally until upload and registry insertion succeed.
-          device.queue.copyExternalImageToTexture(
-            { source: bmp },
-            { texture: gpuTex },
-            { width: bmp.width, height: bmp.height },
-          );
-          entry = { texture: gpuTex, refs: 0 };
-          this.sharedTextures.set(refKey, entry);
-        }
-        entry.refs++;
-        texture = entry.texture;
-        sharedTextureKey = refKey;
-      }
-
-      const repeatS = tex ? tex.repeatS : ref!.repeatS;
-      const repeatT = tex ? tex.repeatT : ref!.repeatT;
-      const wrap = (repeat: boolean): GPUAddressMode => (repeat ? 'repeat' : 'clamp-to-edge');
-      const sampler = device.createSampler({
-        addressModeU: wrap(repeatS),
-        addressModeV: wrap(repeatT),
-        magFilter: 'linear',
-        minFilter: 'linear',
-        mipmapFilter: 'linear',
-      });
-
-      uniformBuffer = device.createBuffer({
-        size: pipeline.getUniformBufferSize(),
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      const bindGroup = pipeline.createTexturedBindGroup(uniformBuffer, texture.createView(), sampler);
-
-      const box = worldAabbFromPieces([meshData]);
-      const drawable: TexturedMesh = this.modelTranslations.registerDrawable({
-        expressId: meshData.expressId, modelIndex: meshData.modelIndex,
-        bounds: box ? { min: [box.min.x, box.min.y, box.min.z], max: [box.max.x, box.max.y, box.max.z] } : undefined,
-        vertexBuffer,
-        indexBuffer,
-        indexCount: meshData.indices.length,
-        uniformBuffer,
-        texture,
-        sampler,
-        bindGroup,
-        color: meshData.color,
-        ...(meshData.material ? { finish: meshData.material } : {}), // IFC-authored (#5984)
-        // `world = origin + position` (#1973). Absent on the orphan
-        // type-geometry path, whose positions are already absolute.
-        origin: meshData.origin
-          ? [meshData.origin[0], meshData.origin[1], meshData.origin[2]]
-          : [0, 0, 0],
-        ...(sharedTextureKey !== undefined ? { sharedTextureKey } : {}),
-      }, meshData.modelIndex ?? 0);
-      this.texturedMeshes.push(drawable); this.bumpPickGeometryRevision();
-      this.texturedSources.set(drawable, captureTexturedSource(meshData));
-    } catch (error) {
-      vertexBuffer?.destroy();
-      indexBuffer?.destroy();
-      uniformBuffer?.destroy();
-      if (texture) this.releaseTexturedMeshTexture({ texture, sharedTextureKey });
-      throw error;
-    }
+    uploadTexturedMesh(
+      {
+        rgbaTexturePool: this.rgbaTexturePool,
+        sharedTextures: this.sharedTextures,
+        modelTranslations: this.modelTranslations,
+        texturedMeshes: this.texturedMeshes,
+        texturedSources: this.texturedSources,
+        onUploadStarted: (uploadDevice) => { this.texturedDevice = uploadDevice; }, // reused when translating meshes
+        onGeometryChanged: () => this.bumpPickGeometryRevision(),
+      },
+      meshData,
+      device,
+      pipeline,
+    );
   }
 
-  /** Release a textured mesh's GPU texture: shared (#1781) entries decrement
-   *  the registry refcount and die with their LAST reference. Decoded RGBA
-   *  textures use the pixel pool; unregistered partial uploads are destroyed. */
   private releaseTexturedMeshTexture(tm: Pick<TexturedMesh, 'texture' | 'sharedTextureKey'>): void {
-    if (tm.sharedTextureKey === undefined) {
-      if (!this.rgbaTexturePool.release(tm.texture)) tm.texture.destroy();
-      return;
-    }
-    const entry = this.sharedTextures.get(tm.sharedTextureKey);
-    if (!entry) return;
-    entry.refs--;
-    if (entry.refs <= 0) {
-      this.sharedTextures.delete(tm.sharedTextureKey);
-      entry.texture.destroy();
-    }
+    releaseTexturedGpuTexture(
+      { rgbaTexturePool: this.rgbaTexturePool, sharedTextures: this.sharedTextures },
+      tm,
+    );
   }
 
   /**
@@ -3560,8 +3490,8 @@ export class Scene {
     }
     this.instancedTemplates = [];
     this.liveInstancedTemplates = [];
-    this.instancedTemplateCpu = []; this.keyedInstancing.clear();
-    this.instancePool.clear();
+    this.instancedTemplateCpu.length = 0; this.keyedInstancing.clear();
+    this.instancePool.reset();
     this.instanceSuppression.forget();
     if (this.instancedEntityMap.size) this.instancedEntityRevision++;
     this.instancedEntityMap.clear(); this.bumpPickGeometryRevision();
@@ -3580,11 +3510,13 @@ export class Scene {
     this.instancedDevice = undefined;
   }
 
-  resetReleasedForRebuild(): void { this.destroyAllInstancedTemplates(); this.clearFlatGeometry(); this.setEphemeralStreamingMode(false); } // released device recovery (#10264): no flat or instanced piece, placements kept
+  /** Keep occurrence transforms, drop template vertices: the pool's draw groups held the same arrays (#11373). */
+  releaseInstancedCpuGeometry(): void { releaseInstanceVertices(this.instancedTemplateCpu); this.instancePool.releaseCpuGeometry(); }
+  resetReleasedForRebuild(): void { this.destroyAllInstancedTemplates(); this.gpuBatches.clear(); this.clearFlatGeometry(); this.setEphemeralStreamingMode(false); } // released device recovery (#10264): no flat, instanced, or GPU-tessellated piece, placements kept
   clear(): void {
     this.clearEpoch++; this.modelTranslations.clear(); this.releasedMembership?.forget(this); // new content; clearFlatGeometry() moves replayEpoch
-    this.destroyAllInstancedTemplates(); // templates own their buffers; freed slots are already-destroyed holes (no double-destroy)
-    this.clearFlatGeometry();
+    this.destroyAllInstancedTemplates(); this.gpuBatches.clear(); // templates & GPU batches own their buffers
+    this.clearFlatGeometry(); freeSceneCodec(this);
   }
 
   /**
@@ -3606,7 +3538,7 @@ export class Scene {
   /** Reconcile an ordinary source-geometry rebuild; exact surviving appearance
    * owners keep their original-instance history. Full reset remains separate. */
   clearFlatGeometryForRebuild(geometry: readonly MeshData[], models: ReadonlySet<number>, sourceGeometry = geometry): void {
-    this.snapshots.onFlatCleared(); this.releasedMembership?.keepPresent(this, models);
+    this.snapshots.onFlatCleared(models); this.releasedMembership?.keepPresent(this, models);
     this.replayEpoch++; this.authoredGeneration++; this.authoredPreparations.invalidate();
     const retained = this.appearanceController?.prepareRebuild(sourceGeometry, models) ?? new Set<number>();
     const discarded = this.appearanceController?.discardedForRebuild(retained) ?? [];
@@ -3621,7 +3553,7 @@ export class Scene {
 
   private clearFlatBuffers(): void {
     this.triangleCounts.clear(); this.compact?.clear();
-    this.streamWork.clear();
+    this.streamWork.clear(); freeSceneCodec(this);
     for (const mesh of this.meshes) destroyGpuResources(mesh);
     for (const batch of this.batchedMeshes) destroyGpuResources(batch);
     for (const tm of this.texturedMeshes) {
@@ -3673,41 +3605,26 @@ export class Scene {
     this.ephemeralStreamingMode = false;
   }
 
-  /**
-   * Calculate bounding box from actual mesh vertex data
-   */
+  /** Calculate bounding box from actual mesh vertex data (and opt-in GPU batches). */
   getBounds(): { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } | null {
-    // A released scene keeps only its cached per-entity boxes.
-    return this.geometryReleased ? unionOfBoxes(this.boundingBoxes.values()) : worldAabbOfPieceLists(this.meshDataMap.values());
+    const base = this.geometryReleased ? unionOfBoxes(this.boundingBoxes.values()) : worldAabbOfPieceLists(this.meshDataMap.values());
+    return this.gpuBatches.unionSceneBounds(base);
   }
 
-  /**
-   * Get all expressIds that have mesh data (for CPU raycasting).
-   * After geometry release, returns expressIds from the cached bounding boxes.
-   */
+  /** Get all expressIds that have mesh data (cached bounding boxes after geometry release). */
   getAllMeshDataExpressIds(): number[] {
-    if (this.geometryReleased) {
-      // boundingBoxes already includes instanced occurrences (their AABBs are
-      // stored there at upload), so the released path needs no extra union.
-      return Array.from(this.boundingBoxes.keys());
-    }
-    // Union instanced-only occurrences (absent from meshDataMap) so CPU consumers
-    // enumerating geometry see them too. IDs only — no geometry materialized.
-    // (#1238 review)
-    const ids = new Set<number>(this.meshDataMap.keys());
-    for (const eid of this.getInstancedEntityIds()) ids.add(eid);
+    if (this.geometryReleased && !this.gpuBatches.hasBatches()) return Array.from(this.boundingBoxes.keys());
+    const ids = new Set<number>(this.geometryReleased ? this.boundingBoxes.keys() : this.meshDataMap.keys());
+    if (!this.geometryReleased) for (const eid of this.getInstancedEntityIds()) ids.add(eid);
+    this.gpuBatches.appendExpressIds(ids);
     return Array.from(ids);
   }
 
-  /**
-   * Get or compute bounding box for an entity from its mesh vertex data.
-   * Results are cached per expressId for subsequent calls.
-   * @param expressId - The expressId (globalId) to look up
-   * @returns Bounding box with min/max corners, or null if no mesh data exists
-   */
+  /** Get or compute world-space bounding box for an entity (unioned with GPU-tessellated bounds). */
   getEntityBoundingBox(expressId: number): BoundingBox | null {
-    if (this.instanceSuppression.has(expressId) && !this.meshDataMap.has(expressId)) return null;
-    return cachedWorldAabb(expressId, this.meshDataMap.get(expressId), this.boundingBoxes);
+    const cpu = this.instanceSuppression.has(expressId) && !this.meshDataMap.has(expressId)
+      ? null : cachedWorldAabb(expressId, this.meshDataMap.get(expressId), this.boundingBoxes);
+    return this.gpuBatches.mergeEntityBounds(expressId, cpu);
   }
 
   /**
@@ -3730,48 +3647,11 @@ export class Scene {
    * `IfcElementAssembly`), or when not captured (older cached geometry).
    */
   getEntityLocalBounds(expressId: number): { min: [number, number, number]; max: [number, number, number] } | null {
-    const pieces = this.meshDataMap.get(expressId);
-    if (pieces && pieces.length > 0) {
-      let minX = Infinity, minY = Infinity, minZ = Infinity;
-      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-      let found = false;
-      for (const piece of pieces) {
-        const lb = piece.localBounds;
-        if (!lb) continue;
-        found = true;
-        if (lb.min[0] < minX) minX = lb.min[0];
-        if (lb.min[1] < minY) minY = lb.min[1];
-        if (lb.min[2] < minZ) minZ = lb.min[2];
-        if (lb.max[0] > maxX) maxX = lb.max[0];
-        if (lb.max[1] > maxY) maxY = lb.max[1];
-        if (lb.max[2] > maxZ) maxZ = lb.max[2];
-      }
-      return found ? { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] } : null;
-    }
-
-    // GPU-instanced entity: no flat mesh piece. Union every occurrence's
-    // template box (computed once at upload time, `scene.ts` instancing
-    // upload path) — distinct occurrence records for one expressId can point
-    // at distinct templates.
-    const occurrences = this.instancedEntityMap.get(expressId);
-    if (occurrences && occurrences.length > 0) {
-      let minX = Infinity, minY = Infinity, minZ = Infinity;
-      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-      let found = false;
-      for (const occ of occurrences) {
-        const tmpl = this.instancedTemplateCpu[occ.templateIndex];
-        if (!tmpl || !Number.isFinite(tmpl.localMin[0])) continue;
-        found = true;
-        if (tmpl.localMin[0] < minX) minX = tmpl.localMin[0];
-        if (tmpl.localMin[1] < minY) minY = tmpl.localMin[1];
-        if (tmpl.localMin[2] < minZ) minZ = tmpl.localMin[2];
-        if (tmpl.localMax[0] > maxX) maxX = tmpl.localMax[0];
-        if (tmpl.localMax[1] > maxY) maxY = tmpl.localMax[1];
-        if (tmpl.localMax[2] > maxZ) maxZ = tmpl.localMax[2];
-      }
-      return found ? { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] } : null;
-    }
-    return null;
+    return computeEntityLocalBounds(
+      this.meshDataMap.get(expressId),
+      this.instancedEntityMap.get(expressId),
+      this.instancedTemplateCpu,
+    );
   }
 
   /**
@@ -3810,33 +3690,11 @@ export class Scene {
    * upstream in that path.
    */
   getEntityTransform(expressId: number): Float64Array | null {
-    const pieces = this.meshDataMap.get(expressId);
-    if (pieces && pieces.length > 0) {
-      for (const piece of pieces) {
-        if (piece.localToWorld && piece.localToWorld.length === 16) {
-          return new Float64Array(piece.localToWorld);
-        }
-      }
-      return null;
-    }
-
-    const occurrences = this.instancedEntityMap.get(expressId);
-    if (occurrences && occurrences.length > 0) {
-      const { templateIndex, byteOffset } = occurrences[0];
-      const tmpl = this.instancedTemplateCpu[templateIndex];
-      if (!tmpl) return null;
-      const dv = new DataView(tmpl.instanceData);
-      const row = new Float64Array(16);
-      for (let r = 0; r < 4; r++) {
-        for (let c = 0; c < 4; c++) {
-          // Source is column-major (mat[c][r] at byteOffset + (c*4+r)*4);
-          // write it out row-major.
-          row[r * 4 + c] = dv.getFloat32(byteOffset + (c * 4 + r) * 4, true);
-        }
-      }
-      return row;
-    }
-    return null;
+    return computeEntityTransform(
+      this.meshDataMap.get(expressId),
+      this.instancedEntityMap.get(expressId),
+      this.instancedTemplateCpu,
+    );
   }
 
   /**
@@ -3855,7 +3713,9 @@ export class Scene {
 
     // When geometry data has been released, use bounding-box-only raycast.
     if (this.geometryReleased) {
-      return raycastBoundingBoxes(rayOrigin, rayDir, rayDirInv, rayDirSign, this.boundingBoxes, hiddenIds, isolatedIds, clip);
+      const boxes = this.snapshots.visibleSelectionBoxes(this.boundingBoxes, this.meshDataMap, this.instancedEntityMap, this.instancedTemplates, this.instancedTemplateCpu);
+      const cpu = raycastBoundingBoxes(rayOrigin, rayDir, rayDirInv, rayDirSign, boxes, hiddenIds, isolatedIds, clip);
+      return this.instancedVisible ? this.gpuBatches.raycastAgainstCpu(cpu, rayOrigin, rayDir, rayDirInv, rayDirSign, hiddenIds, isolatedIds, clip) : cpu;
     }
 
     // Full triangle-level raycast with bounding-box pre-filter
@@ -3882,7 +3742,7 @@ export class Scene {
         if (!isEntityVisible(eid, hiddenIds, isolatedIds)) continue;
         const bounds = this.getInstancedEntityBounds(eid);
         if (!bounds || !rayIntersectsBox(rayOrigin, rayDirInv, rayDirSign, bounds)) continue;
-        const pieces = this.getInstancedMeshDataPieces(eid);
+        const pieces = this.getInstancedMeshDataPieces(eid, this.snapshots.directHiddenModelIndices());
         if (pieces && pieces.length > 0) instancedMap.set(eid, pieces);
       }
       if (instancedMap.size > 0) {
@@ -3900,10 +3760,8 @@ export class Scene {
       }
     }
 
-    if (flatHit && instancedHit) {
-      return instancedHit.distance < flatHit.distance ? instancedHit : flatHit;
-    }
-    return flatHit ?? instancedHit;
+    const cpuHit = flatHit && instancedHit ? (instancedHit.distance < flatHit.distance ? instancedHit : flatHit) : (flatHit ?? instancedHit);
+    return this.instancedVisible ? this.gpuBatches.raycastAgainstCpu(cpuHit, rayOrigin, rayDir, rayDirInv, rayDirSign, hiddenIds, isolatedIds, clip) : cpuHit;
   }
 
   /**
@@ -3951,16 +3809,10 @@ export class Scene {
       }
     }
 
-    return selectBoundingBoxesInRect(
-      this.boundingBoxes,
-      viewProj,
-      { x0, y0, x1, y1 },
-      viewportWidth,
-      viewportHeight,
-      hiddenIds,
-      isolatedIds,
-      clip,
-      rte,
-    );
+    const boxes = this.snapshots.visibleSelectionBoxes(this.boundingBoxes, this.meshDataMap, this.instancedEntityMap, this.instancedTemplates, this.instancedTemplateCpu);
+    const rect = { x0, y0, x1, y1 };
+    const selected = selectBoundingBoxesInRect(boxes, viewProj, rect, viewportWidth, viewportHeight, hiddenIds, isolatedIds, clip, rte);
+    if (this.instancedVisible) this.gpuBatches.selectRectInto(selected, viewProj, rect, viewportWidth, viewportHeight, hiddenIds, isolatedIds, clip, rte);
+    return selected;
   }
 }

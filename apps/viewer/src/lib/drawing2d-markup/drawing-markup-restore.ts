@@ -156,7 +156,7 @@ function lengthUnitScaleFor(dataStore: IfcDataStore): number {
       if (Number.isFinite(scale) && scale > 0) return scale;
     }
   } catch {
-    // Keep the metre fallback below — see the doc comment above.
+    // swallow-ok: unreadable project unit falls back to 1.0 metre scale below
   }
   return 1;
 }
@@ -192,7 +192,6 @@ export function restoreDrawingMarkupFromModel(modelId: string): DrawingMarkupRea
     // without it every restored item comes back mirrored and shifted.
     return readDrawingMarkupFromParseResult(parseResult, meta, { lengthUnitScale: lengthUnitScaleFor(dataStore), store: dataStore });
   } catch (error) {
-    // eslint-disable-next-line no-console
     console.warn('[drawing-markup-restore] failed to resolve markup for', modelId, error);
     return null;
   }

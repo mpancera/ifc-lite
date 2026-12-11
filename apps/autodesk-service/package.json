@@ -1,12 +1,12 @@
 {
   "name": "@ifc-lite/autodesk-service",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "description": "Session-owned Autodesk cloud API gateway for the IFClite viewer",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../scripts/tsc7.mjs --noEmit",
     "test": "vitest run",
     "start": "node dist/bin.js",
     "dev": "tsx src/bin.ts"

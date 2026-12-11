@@ -20,6 +20,8 @@
 
 import type { BoundingBox3D } from '@/utils/viewportUtils';
 import { robustFitBoundsFull, type RobustFitMeshInput } from '@/components/viewer/robustFitBoundsAccumulator';
+import { unionBounds } from '@/components/viewer/streamingBounds';
+import { localIdInParseRange, type OwnershipModel } from '@/store/globalId';
 
 export interface EffectiveVisibility {
   hidden: ReadonlySet<number>;
@@ -56,6 +58,8 @@ export interface FitAllInput {
   instancedIds: Iterable<number>;
   /** False in the Types view, where the instanced pass is not drawn. */
   instancedDrawn: boolean;
+  /** Ids of GPU-tessellated class-0 entities (global ids); hidden alongside instanced pass in Types view. */
+  gpuEntityIds?: Iterable<number>;
   /** IFC class of an instanced occurrence (they carry none): the #5633
    *  marker rule drops a detached cluster made only of proxies. */
   typeOf: (id: number) => string | undefined;
@@ -66,6 +70,37 @@ export interface FitAllInput {
   wholeScene: BoundingBox3D;
   /** Centres of the visible Gaussian captures (#8565): framed, never measured. */
   captures?: BoundingBox3D | null;
+  /** Cached extent of a shown GPU-only model whose flat meshes are absent. */
+  directSnapshotBounds?: BoundingBox3D | null;
+  /** True for an id whose whole model is hidden. Its flat meshes and its instanced occurrences are both left
+   *  out: a hidden model is not drawn, so neither Fit All nor Home frames any of it. */
+  inHiddenModel?: (id: number) => boolean;
+  /** Frame everything, untrimmed: Home on a federation, where a small model set apart is still a model. */
+  untrimmed?: boolean;
+  /** Every loaded model is hidden (`noModelShown`): nothing to frame, whatever geometry is still held. */
+  noModelShown?: boolean;
+}
+
+/** True when models are loaded and none is shown: Fit All and Home then leave the camera where it is. */
+export function noModelShown(models: Iterable<{ visible: boolean }>): boolean {
+  let any = false;
+  for (const model of models) { if (model.visible) return false; any = true; }
+  return any;
+}
+
+/** Union non-null flat, instanced, and GPU-tessellated bounds for a single entity (#13182). */
+export function combineEntityBounds(...boxes: readonly (BoundingBox3D | null | undefined)[]): BoundingBox3D | null {
+  let out: BoundingBox3D | null = null;
+  for (const box of boxes) {
+    if (box) out = unionBounds(out, box);
+  }
+  return out;
+}
+
+/** Ids owned by a hidden model (its global range), or `undefined` when every model is shown. */
+export function hiddenModelIds(models: Iterable<{ visible: boolean } & OwnershipModel>): ((id: number) => boolean) | undefined {
+  const hidden = [...models].filter(model => !model.visible);
+  return hidden.length === 0 ? undefined : (id) => hidden.some(model => localIdInParseRange(model, id) !== null);
 }
 
 /**
@@ -76,7 +111,8 @@ export interface FitAllInput {
  * the same here (the load-time fit weighs by vertex count). An isolated
  * outlier is framed as is: one entity has no tail to trim.
  */
-export function fitAllBounds(input: FitAllInput): BoundingBox3D {
+/** The box to frame, or `null` when every drawn candidate belongs to a hidden model: nothing is shown, so the camera stays. */
+export function fitAllBounds(input: FitAllInput): BoundingBox3D | null {
   const boxes: RobustFitMeshInput[] = [];
   const seen = new Set<number>();
   const take = (id: number, ifcType: string | undefined) => {
@@ -86,15 +122,22 @@ export function fitAllBounds(input: FitAllInput): BoundingBox3D {
     const b = input.boundsOf(id);
     if (b) boxes.push({ positions: Float64Array.of(b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z), ifcType });
   };
-  for (const mesh of input.meshes) take(mesh.expressId, mesh.ifcType);
-  if (input.instancedDrawn) for (const id of input.instancedIds) take(id, input.typeOf(id));
+  let shownCandidates = 0, hiddenCandidates = 0;
+  const shown = (id: number) => { const hidden = !!input.inHiddenModel?.(id); if (hidden) hiddenCandidates++; else shownCandidates++; return !hidden; }; // flat and instanced alike
+  for (const mesh of input.meshes) if (shown(mesh.expressId)) take(mesh.expressId, mesh.ifcType);
+  if (input.instancedDrawn) {
+    for (const id of input.instancedIds) if (shown(id)) take(id, input.typeOf(id));
+    if (input.gpuEntityIds) for (const id of input.gpuEntityIds) if (shown(id)) take(id, input.typeOf(id));
+  }
   const fit = robustFitBoundsFull(boxes, { quiet: true });
-  const bounds = fit ? (fit.robust ?? fit.full) : null;
-  const meshes = bounds && isSaneBounds(bounds) ? bounds : null;
-  // A capture is a whole model, not one element of a sparse tail: never trimmed.
-  const c = input.captures;
-  if (!c) return meshes ?? input.wholeScene;
-  if (!meshes) return c;
-  return { min: { x: Math.min(meshes.min.x, c.min.x), y: Math.min(meshes.min.y, c.min.y), z: Math.min(meshes.min.z, c.min.z) },
-    max: { x: Math.max(meshes.max.x, c.max.x), y: Math.max(meshes.max.y, c.max.y), z: Math.max(meshes.max.z, c.max.z) } };
+  const sane = (b: BoundingBox3D | null | undefined) => (b && isSaneBounds(b) ? b : null);
+  // Untrimmed (Home on a federation) past the sane span falls back to the trimmed box, never to the load-time one alone.
+  const meshes = fit ? (input.untrimmed ? sane(fit.full) ?? sane(fit.robust) : sane(fit.robust ?? fit.full)) : null;
+  // Whole-model extents must survive element outlier trimming. With an
+  // isolation active, a whole snapshot box cannot frame the isolated subset.
+  const snapshot = input.visibility.isolated === null ? input.directSnapshotBounds : null;
+  const captures = input.captures ? unionBounds(snapshot ?? null, input.captures) : snapshot;
+  // Only hidden models: framing the load-time box would frame them. (Drawn elements without bounds yet still fall back.)
+  if (input.noModelShown || (!meshes && !captures && shownCandidates === 0 && hiddenCandidates > 0)) return null;
+  return (captures ? unionBounds(meshes, captures) : meshes) ?? input.wholeScene;
 }

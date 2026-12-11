@@ -14,7 +14,7 @@
 import { constants } from 'node:fs';
 import { open, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, parse, resolve, sep } from 'node:path';
-import { IfcParser, validateStepInput, type IfcDataStore } from '@ifc-lite/parser';
+import { buildIfcxDataStore, IfcParser, validateStepInput, type IfcDataStore } from '@ifc-lite/parser';
 import { sourceModelIdentity } from '@ifc-lite/cache';
 import { createBimContext, type BimContext } from '@ifc-lite/sdk';
 import type { LoadedModel, ModelRegistry } from './context.js';
@@ -31,16 +31,33 @@ export interface LoadIfcOptions {
 /** Load IFC bytes and retain the opened file identity for source-write protection. */
 export async function loadIfcModel(filePath: string, opts: LoadIfcOptions = {}): Promise<LoadedModel> {
   const absolute = resolve(filePath);
-  const roots = (opts.allowedPaths ?? []).map(normalRoot);
-  const realRoots = await Promise.all(roots.map(realRoot));
+  const configuredRoots = (opts.allowedPaths ?? []).map(normalRoot);
+  const hasAllowedPaths = configuredRoots.length > 0;
+  const resolvedPairs = await Promise.all(
+    configuredRoots.map(async (root): Promise<{ configured: string; real: string } | null> => {
+      try {
+        return { configured: root, real: await realRoot(root) };
+      } catch (error) {
+        console.warn(`[mcp-loader] Ignoring inaccessible allowed root '${root}':`, error);
+        return null;
+      }
+    }),
+  );
+  const roots: string[] = [];
+  const realRoots: string[] = [];
+  for (const pair of resolvedPairs) {
+    if (!pair) continue;
+    roots.push(pair.configured);
+    realRoots.push(pair.real);
+  }
   // Either spelling up front (a root given as /tmp/x admits /private/tmp/x)...
-  if (roots.length > 0 && !inRoots(absolute, roots) && !inRoots(absolute, realRoots)) throw outsideRoots(absolute);
+  if (hasAllowedPaths && !inRoots(absolute, roots) && !inRoots(absolute, realRoots)) throw outsideRoots(absolute);
   // ...but the real path, resolved once and then opened, decides: a symlink in
   // the path, or a file swapped for one since the caller checked it, must not
   // lead outside the real roots. Out of scope: a process that rewrites parent
   // directories inside the roots while the load runs (that needs openat).
   const canonical = await realpath(absolute);
-  if (roots.length > 0 && !inRoots(canonical, realRoots)) throw outsideRoots(absolute);
+  if (hasAllowedPaths && !inRoots(canonical, realRoots)) throw outsideRoots(absolute);
   // Refuse special files before opening them: opening a device can have side
   // effects, and a FIFO with no writer blocks. Then open without blocking and
   // without following a symlink swapped in since realpath, and check the
@@ -72,7 +89,9 @@ export async function loadIfcModel(filePath: string, opts: LoadIfcOptions = {}):
 export async function loadIfcModelFromBytes(bytes: Uint8Array, name: string, modelId?: string, label = name): Promise<LoadedModel> {
   // Preserve this existing loader's recovery behavior; new parseModel sessions
   // validate complete envelopes. A partial scan still carries scanWarnings.
-  const buffer = Buffer.from(await validateStepInput(bytes, label, { envelope: 'signature' }));
+  const isIfcx = /\.ifcx(?:\.json)?$/i.test(name);
+  const content = isIfcx ? bytes : await validateStepInput(bytes, label, { envelope: 'signature' });
+  const buffer = Buffer.from(content);
 
   const parser = new IfcParser();
   // The parser writes progress to console.* — silence it during MCP loads
@@ -91,9 +110,14 @@ export async function loadIfcModelFromBytes(bytes: Uint8Array, name: string, mod
       buffer.byteOffset,
       buffer.byteOffset + buffer.byteLength,
     ) as ArrayBuffer;
-    store = await parser.parseColumnar(arrayBuffer, {
-      onDiagnostic: (m) => { if (m.startsWith('scan: ')) scanWarnings.push(m); },
-    });
+    if (isIfcx) {
+      const { parseIfcx } = await import('@ifc-lite/ifcx');
+      store = buildIfcxDataStore(await parseIfcx(arrayBuffer), arrayBuffer);
+    } else {
+      store = await parser.parseColumnar(arrayBuffer, {
+        onDiagnostic: (m) => { if (m.startsWith('scan: ')) scanWarnings.push(m); },
+      });
+    }
     store.fileSize = buffer.byteLength;
   } finally {
     // Restore only what is still ours: a stdio transport that connected
@@ -141,10 +165,18 @@ function normalRoot(p: string): string {
  * cannot be resolved stays as written, so it admits nothing it did not before.
  */
 async function realRoot(root: string): Promise<string> {
-  const real = await realpath(root).catch(() => root);
+  const real = (await realpath(root).catch(ignoreMissingRoot)) ?? root;
   if (real === root) return root;
-  if ((await stat(real).catch(() => null))?.isDirectory()) return real;
-  return join(await realpath(dirname(root)).catch(() => dirname(root)), basename(root));
+  if ((await stat(real).catch(ignoreMissingRoot))?.isDirectory()) return real;
+  const parent = dirname(root);
+  return join((await realpath(parent).catch(ignoreMissingRoot)) ?? parent, basename(root));
+}
+
+function ignoreMissingRoot(error: unknown): undefined {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+  // Keep the configured path when there is no filesystem object to resolve.
+  return undefined;
 }
 
 function inRoots(path: string, roots: readonly string[]): boolean {
@@ -160,7 +192,7 @@ export function deriveModelId(name: string): string {
   // ID URL-safe so it round-trips through `Mcp-Session-Id` headers and
   // resource URIs.
   return name
-    .replace(/\.(ifc|ifcxml|ifczip)$/i, '')
+    .replace(/\.(ifc|ifcxml|ifczip|ifcx(?:\.json)?)$/i, '')
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .toLowerCase() || 'model';
 }

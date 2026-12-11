@@ -117,13 +117,13 @@ fn write_synthesized<W: std::io::Write>(
 #[allow(clippy::type_complexity)]
 fn group_property_mutations<'a>(
     mutations: &'a [crate::PropMutation],
-    included: &HashSet<u32>,
+    written_ids: &HashSet<u32>,
 ) -> (Vec<((u32, String), Vec<(&'a str, &'a str)>)>, usize) {
     let mut refused = 0usize;
     let mut groups: Vec<((u32, String), Vec<(&str, &str)>)> = Vec::new();
     let mut index_of: HashMap<(u32, String), usize> = HashMap::new();
     for m in mutations {
-        if !included.contains(&m.express_id) || !crate::step_slot::is_step_value(&m.value) {
+        if !written_ids.contains(&m.express_id) || !crate::step_slot::is_step_value(&m.value) {
             refused += 1;
             continue;
         }
@@ -216,6 +216,8 @@ fn emit<W: std::io::Write>(
     let mut slot_fill = crate::schema_ifc2x3_slots::Ifc2x3SlotFill::new(
         owner_histories.into_iter().find(|id| included.contains(id)),
     );
+    let (muts_by_id, mut attribute_edits_refused) = prepared_attribute_edits(opts);
+    let mut boundaries_left_out = if converting { crate::schema_space_boundary::plain_left_out(opts, content, &index, &included, &muts_by_id, &source_schema, &schema) } else { HashSet::new() };
     // IFC4-required `$` slots (#5307) and enum members the target lacks (#5365).
     let mut ids = crate::step_ids::IdAllocator::after(max_id);
     let mut checks = crate::schema_enum::ConversionChecks::for_source(content, &source_schema, &schema, opts, true, &|id, start| index.is_kept(id, start), &mut || ids.allocate());
@@ -226,16 +228,14 @@ fn emit<W: std::io::Write>(
     // valid IFC2X3.
     let targets_ifc2x3 = crate::schema_convert::targets_ifc2x3(&schema);
 
-    let (muts_by_id, mut attribute_edits_refused) = prepared_attribute_edits(opts);
+    let mut withheld_warnings: Vec<String> = Vec::new();
 
-    // Copy-on-write, resolved before the emit loop so the copies and the
-    // repointed referrers both go through it. Its own module: the pass has four
-    // rules now and every one of them is a file that came out wrong without it.
-    // One allocator for the copies and the property sets after them
-    // (#7682, EXPORT-STEP-9), the one `checks` drew from above.
+    // Emit copies and repointed referrers together. Share the allocator with property sets (#7682).
     let resolved = crate::step_cow::resolve(&opts.copy_on_write, content, line_of, &included, &muts_by_id, &mut ids);
     let copies_refused = resolved.refused;
     let copies = resolved.copies; flatten.note_edits(content, &copies, &muts_by_id); flatten.retain_grids(|id| included.contains(&id));
+    boundaries_left_out.extend(crate::schema_space_boundary::copied_left_out(&copies, content, &index, &muts_by_id, &source_schema, &schema));
+    checks.boundaries.restrict(&boundaries_left_out);
     let repointed = resolved.repointed;
     // #10763: the material records as this export writes them.
     checks.materials.note_step(crate::schema_convert::canon(&source_schema), content, line_of, &included, &muts_by_id, &repointed, &copies);
@@ -248,13 +248,16 @@ fn emit<W: std::io::Write>(
     crate::step_header::write_header(out, opts, source_header.as_ref(), header_schema)?;
     // IFC2X3 places one product per placement (#9209): its records are held to adapt them.
     use std::io::Write as _;
-    let date_buffer = crate::schema_value_forms::ValueForms::buffer_for_dates(content, &source_schema, &schema);
-    let mut body = crate::schema_ifc2x3_placements::Body::for_conversion(&mut *out, targets_ifc2x3, date_buffer || checks.structural.buffers_varying(content) || checks.typed_properties.enabled, upgrading.filter(|_| may_prune_upgrade));
-    if targets_ifc2x3 || date_buffer { checks.forms.enable_dates(); }
+    let temporal_buffer = crate::schema_value_forms::ValueForms::buffers_temporal_values(content, &source_schema, &schema);
+    let mut body = crate::schema_ifc2x3_placements::Body::for_conversion(&mut *out, targets_ifc2x3, temporal_buffer || checks.structural.buffers_varying(content) || checks.typed_properties.enabled, upgrading.filter(|_| may_prune_upgrade || !boundaries_left_out.is_empty()));
+    for &id in &boundaries_left_out { body.note_omitted(id); }
+    if targets_ifc2x3 || temporal_buffer { checks.forms.defer_temporal_values(); }
 
     let mut written = 0usize;
+    let track_written = !opts.property_mutations.is_empty();
+    let mut written_ids = HashSet::new();
     for id in order {
-        if included.contains(id) && !flatten.drops(*id) && !checks.drops(*id) {
+        if included.contains(id) && !flatten.drops(*id) && !checks.drops(*id) && !checks.georef.drops(*id) {
             if let Some(&(s, e)) = line_of.get(id) {
                 let raw = crate::schema_typed_properties::source_text(&content[s..e], checks.typed_properties.enabled);
                 // Apply root-attribute edits first (original-schema positions), then convert.
@@ -265,6 +268,7 @@ fn emit<W: std::io::Write>(
                     None => raw.into_owned(),
                 };
                 let Some(edited) = flatten.line(&source_schema, edited) else { continue };
+                let Some(edited) = crate::step_log::scrub_boundaries(edited, *id, &source_schema, &boundaries_left_out, &mut withheld_warnings) else { body.note_omitted(*id); continue };
                 if converting {
                     let converted = crate::schema_convert::convert_step_line(
                         &edited,
@@ -282,6 +286,7 @@ fn emit<W: std::io::Write>(
                 }
                 body.write_all(b"\n")?;
                 written += 1;
+                if track_written { written_ids.insert(*id); }
             }
         }
     }
@@ -297,6 +302,7 @@ fn emit<W: std::io::Write>(
             // why they are resolved into their own map.
             let edited = crate::step_cow::apply_copy_edits(&raw, muts_by_id.get(source_id), edits, &mut attribute_edits_refused);
             let Some(renumbered) = flatten.line(&source_schema, renumber(&edited, *copy_id)) else { continue };
+            let Some(renumbered) = crate::step_log::scrub_boundaries(renumbered, *copy_id, &source_schema, &boundaries_left_out, &mut withheld_warnings) else { body.note_omitted(*copy_id); continue };
             if converting {
                 let converted = crate::schema_convert::convert_step_line(
                     &renumbered,
@@ -313,13 +319,14 @@ fn emit<W: std::io::Write>(
             }
             body.write_all(b"\n")?;
             written += 1;
+            if track_written { written_ids.insert(*copy_id); }
         }
     }
 
     // 4. Synthesize new property sets from property mutations (fresh ids past
     // max_id). Every mutation that does not reach the file is counted
     // (#7682, EXPORT-STEP-10).
-    let (groups, mut property_mutations_refused) = group_property_mutations(&opts.property_mutations, &included);
+    let (groups, mut property_mutations_refused) = group_property_mutations(&opts.property_mutations, &written_ids);
     for ((express_id, pset_name), props) in &groups {
         // One property set costs one id per property plus one for the set
         // and one for the relationship, reserved together: a group that does
@@ -355,6 +362,7 @@ fn emit<W: std::io::Write>(
         written += 2;
     }
 
+    checks.forms.durations.finish_model(|| crate::schema_project_time_unit::effective_source_scale(content, &index, &muts_by_id, &repointed, &copies));
     written = written.checked_add_signed(checks.finish(body, targets_ifc2x3.then_some(&mut slot_fill), ids)?).unwrap_or(written);
     out.write_all(b"ENDSEC;\nEND-ISO-10303-21;\n")?;
 
@@ -372,7 +380,7 @@ fn emit<W: std::io::Write>(
         attribute_values_dropped: checks.attribute_values_dropped,
         property_mutations_refused,
         duplicate_records_dropped: index.duplicates.len(),
-    }, checks.warnings_for_sources(std::iter::once(content))))
+    }, { let mut warnings = checks.warnings(); warnings.extend(withheld_warnings); warnings }))
 }
 
 #[cfg(test)]

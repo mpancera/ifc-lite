@@ -38,8 +38,8 @@ export class VisibilityEpochTracker {
   ): number {
     const hidden = hiddenIds && hiddenIds.size > 0 ? hiddenIds : null;
     const isolated = isolatedIds ?? null;
-    const hiddenChanged = !contentEquals(hidden, this.hiddenSnapshot);
-    const isolatedChanged = !contentEquals(isolated, this.isolatedSnapshot);
+    const hiddenChanged = !entityIdSetsEqual(hidden, this.hiddenSnapshot);
+    const isolatedChanged = !entityIdSetsEqual(isolated, this.isolatedSnapshot);
     if (hiddenChanged || isolatedChanged) {
       this.version++;
       if (hiddenChanged) this.hiddenSnapshot = hidden ? new Set(hidden) : null;
@@ -53,7 +53,7 @@ export class VisibilityEpochTracker {
   }
 }
 
-function contentEquals(
+export function entityIdSetsEqual(
   live: ReadonlySet<number> | null,
   snapshot: ReadonlySet<number> | null,
 ): boolean {
@@ -64,4 +64,27 @@ function contentEquals(
     if (!snapshot.has(id)) return false;
   }
   return true;
+}
+
+/**
+ * Whether a frame changed the hide/isolate sets for good (#12126): a capture
+ * frame swaps them for that frame only, and the next normal frame that shows
+ * the sets from before the capture is no change either. Only frames whose
+ * epoch moved pay for a content comparison.
+ */
+export class LastingVisibility {
+  private version = 0;
+  private hidden: ReadonlySet<number> | null = null;
+  private isolated: ReadonlySet<number> | null = null;
+
+  changed(version: number, hiddenIds: ReadonlySet<number> | null | undefined,
+    isolatedIds: ReadonlySet<number> | null | undefined, transient: boolean): boolean {
+    if (transient || version === this.version) return false;
+    this.version = version;
+    const hidden = hiddenIds && hiddenIds.size > 0 ? hiddenIds : null, isolated = isolatedIds ?? null;
+    if (entityIdSetsEqual(hidden, this.hidden) && entityIdSetsEqual(isolated, this.isolated)) return false;
+    this.hidden = hidden && new Set(hidden);
+    this.isolated = isolated && new Set(isolated);
+    return true;
+  }
 }

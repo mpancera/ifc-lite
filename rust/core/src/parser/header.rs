@@ -11,11 +11,13 @@ use std::borrow::Cow;
 mod scan;
 
 pub use scan::{close_paren, find_keyword_then, KeywordHit, Then};
+pub(crate) use scan::is_ident;
 
-/// The scan window for the source header, shared by the header readers and
-/// the scanner's `DATA;` search (F4-2): one cap, so a header both read agree
-/// on is a header both find the end of. Real headers are under 2 KB; the cap
-/// keeps a file with no HEADER at all from costing a pass over its body.
+/// The scan window for the source header: the bounded header readers and the
+/// scanner's first `DATA;` search read this far (F4-2). Real headers are under
+/// 2 KB; the cap keeps a file with no HEADER at all from costing a pass over
+/// its body. The scanner walks a longer header's statements past it, up to
+/// 4 MiB, to find the marker.
 pub const MAX_HEADER_BYTES: usize = 256 * 1024;
 
 /// Split STEP record arguments at top-level commas, respecting parenthesis
@@ -118,7 +120,7 @@ pub fn declared_schema_bounded(content: &[u8]) -> Option<String> {
 /// THE schema-selection rule: the first RECOGNISED identifier wins, so
 /// `FILE_SCHEMA(('IFC2X3','IFC4X3'))` is IFC2X3 and an unrecognised leading
 /// identifier is skipped rather than ending the search. It mirrors the TS
-/// parser's `detectSchemaVersion` (`packages/parser/src/source-header.ts`).
+/// parser's `detectSchemaVersion` (`packages/parser/src/schema-family.ts`).
 /// Every Rust reader of the declared schema goes through it with its own
 /// recogniser: the decoder's attribute layout (`SchemaVersion::from_file_schema`)
 /// and processing's reported `schema_version` (#7691).

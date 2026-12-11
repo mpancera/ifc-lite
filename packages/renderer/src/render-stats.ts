@@ -35,6 +35,11 @@ export interface FrameStats {
   batchesNotResident: number;
   /** Batches drawn at their simplified LOD1 index range this frame. */
   batchesAtLod1: number;
+  /**
+   * Batches kept at full detail (never LOD1 or an HLOD proxy) because they hold a selected or hovered
+   * entity, whose highlight must tie with LOD0 (full-detail-batches.ts). A large selection raises it.
+   */
+  batchesFullDetail?: number;
   /** GPU-instanced templates drawn this frame (one draw call each). */
   instancedDrawn: number;
   /** Instanced templates rejected by the frustum test (union world AABB). */
@@ -71,6 +76,7 @@ interface BatchLike {
   uniformSlot?: SizedBuffer;
   /** LOD1 second index range (issue #1682 phase 5), when built. */
   lod1IndexBuffer?: SizedBuffer;
+  lod1VertexBuffer?: SizedBuffer;
 }
 
 interface TexturedLike extends BatchLike {
@@ -100,7 +106,7 @@ export interface ResidentGpuBytes {
 
 /** GPU bytes one batch, mesh or textured mesh holds (vertex, index, uniform, LOD1). */
 export const residentBatchBytes = (b: BatchLike): number =>
-  b.vertexBuffer.size + b.indexBuffer.size + (b.uniformBuffer?.size ?? 0) + (b.uniformSlot?.size ?? 0) + (b.lod1IndexBuffer?.size ?? 0);
+  b.vertexBuffer.size + b.indexBuffer.size + (b.uniformBuffer?.size ?? 0) + (b.uniformSlot?.size ?? 0) + (b.lod1IndexBuffer?.size ?? 0) + (b.lod1VertexBuffer?.size ?? 0);
 
 /**
  * Sum the GPU bytes held by the scene's mesh collections.
@@ -129,8 +135,9 @@ export function sumResidentGpuBytes(input: {
   }
 
   let instanced = 0;
+  const counted = new Set<object>(); // GPU-driven instancing: a draw group's base mesh and the pool's stand-in are shared, counted once
   for (const t of input.instanced) {
-    instanced += t.vertexBuffer.size + t.indexBuffer.size + t.instanceBuffer.size + (t.rteDeltas?.buffer.size ?? 0);
+    for (const b of [t.vertexBuffer, t.indexBuffer, t.instanceBuffer, t.rteDeltas?.buffer]) if (b && !counted.has(b)) { counted.add(b); instanced += b.size; }
   }
 
   return { batches, meshes, textured, instanced, total: batches + meshes + textured + instanced };

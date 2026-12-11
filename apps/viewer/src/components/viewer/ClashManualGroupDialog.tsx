@@ -2,7 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useChanged } from '@/hooks/useChanged';
+import { useMountFocus } from '@/hooks/useMountFocus';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useTranslation } from '@/i18n';
@@ -25,10 +27,9 @@ export function ClashManualGroupDialog({
   onSubmit,
 }: ClashManualGroupDialogProps) {
   const { t } = useTranslation();
+  const focusInputRef = useMountFocus<HTMLInputElement>();
   const [name, setName] = useState(initialName);
-  useEffect(() => {
-    if (open) setName(initialName);
-  }, [open, initialName]);
+  if (useChanged([open, initialName]) && open) setName(initialName);
 
   const submit = (): void => {
     const trimmed = name.trim();
@@ -55,7 +56,7 @@ export function ClashManualGroupDialog({
           <label className="space-y-1 text-sm">
             <span className="text-muted-foreground">{t('clashGroups.name')}</span>
             <input
-              autoFocus
+              ref={focusInputRef}
               value={name}
               maxLength={100}
               onChange={(event) => setName(event.target.value)}
@@ -67,9 +68,9 @@ export function ClashManualGroupDialog({
           </label>
         )}
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('clashGroups.cancel')}</Button>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
           <Button disabled={mode === 'create' || mode === 'rename' ? !name.trim() : false} onClick={submit}>
-            {mode === 'create' ? t('clashGroups.create') : mode === 'addToGroup' ? t('clashGroups.add') : t('clashGroups.saveName')}
+            {mode === 'create' ? t('clashGroups.create') : mode === 'addToGroup' ? t('common.add') : t('clashGroups.saveName')}
           </Button>
         </DialogFooter>
       </DialogContent>

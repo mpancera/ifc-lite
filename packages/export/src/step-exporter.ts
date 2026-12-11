@@ -34,6 +34,7 @@ import { normalizeMapGeometry } from './step-map-transform.js';
 import { reportStepExportProgress } from './step-export-progress.js';
 import { assembleExportResult } from './step-header.js';
 import { applySourceLineMutations } from './step-attribute-mutations.js';
+import { trySourceSave } from './step-source-save.js';
 
 /**
  * The export vocabulary lives in `step-export-types.ts` (#2475). Re-exported
@@ -54,16 +55,14 @@ export type {
 import type { StepExportOptions, StepExportResult, ExportPass } from './step-export-types.js';
 import { buildExportPass } from './step-pass-builder.js';
 import { evaluateOmissionPredicates } from './step-omission-predicates.js';
+import { noteBoundariesLeftOut } from './schema-converter-space-boundary.js';
 import { isGeometryEntity } from './step-geometry-types.js';
 import {
   buildSourceIterationContext,
   buildOverlayEntitiesContext,
 } from './step-export-contexts.js';
 
-
-/**
- * IFC STEP file exporter
- */
+/** IFC STEP file exporter. */
 export class StepExporter {
   private dataStore: IfcDataStore;
   private mutationView: MutablePropertyView | null;
@@ -106,6 +105,8 @@ export class StepExporter {
   }
 
   private preparePass(options: StepExportOptions): { pass: ExportPass } | { result: StepExportResult } {
+    const sourceSave = trySourceSave(this.dataStore, this.mutationView, options);
+    if (sourceSave) return { result: sourceSave };
     const overlayNextId = this.mutationView?.peekNextExpressId?.() ?? 1;
     this.nextExpressId = Math.max(this.findMaxExpressId() + 1, overlayNextId);
 
@@ -197,6 +198,7 @@ export class StepExporter {
     collectModifications(pass, options, applyMutations, this.collectionContext());
     // Edited source style assignments reach the D57 flatten before any styled item is written (#7801).
     pass.styleFlatten?.noteEdited(this.dataStore, (id, text, type) => { const t = applySourceLineMutations(this.mutationView, id, text, type, pass.modifiedAttributes.get(id), pass.sourceSchema, pass.overlayActive).text; return t === text ? null : t; });
+    noteBoundariesLeftOut(pass, this.dataStore); // #11457, before any record is converted
 
     // Which ids this export may still NAME, now that the collection phase has
     // decided which ids it is WRITING (#2475). Must stay here, between those
@@ -367,8 +369,6 @@ export class StepExporter {
       georefContext: (deltaOnly) => this.georefContext(deltaOnly),
     };
   }
-
-
 
 }
 

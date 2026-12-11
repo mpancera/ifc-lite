@@ -21,14 +21,14 @@ import type {
 import { computePolygonArea, computePolygonPerimeter, computePolygonCentroid } from '@/components/viewer/tools/computePolygonArea';
 import { cornerCandidates } from '@/lib/roomShape/snap';
 import { nearestPointOnSegment, hitTestAnnotations as hitTestAnnotationsPure } from '@/hooks/annotation2DHitTest';
+import type { DrawingViewMapping } from '@/lib/drawing2d-markup/drawing-view-mapping';
 
 // ─── Public interfaces ──────────────────────────────────────────────────────
 
 export interface UseAnnotation2DParams {
   drawing: Drawing2D | null;
-  /** `rotation` is the plan view's display angle in radians; absent or 0 elsewhere. */
-  viewTransform: { x: number; y: number; scale: number; rotation?: number };
-  sectionAxis: 'down' | 'front' | 'side';
+  /** Drawing metres to screen, sheet placement included: markup is stored in drawing metres either way (#13212). */
+  mapping: DrawingViewMapping;
   containerRef: React.RefObject<HTMLDivElement | null>;
   activeTool: Annotation2DTool;
   setActiveTool: (tool: Annotation2DTool) => void;
@@ -89,8 +89,7 @@ const HIT_TEST_RADIUS_PX = 10;
 
 export function useAnnotation2D({
   drawing,
-  viewTransform,
-  sectionAxis,
+  mapping,
   containerRef,
   activeTool,
   setActiveTool,
@@ -139,58 +138,12 @@ export function useAnnotation2D({
     selectedAnnotation2D,
   };
 
-  // ── Coordinate conversion (depends on individual primitives, not object) ─
+  // ── Coordinate conversion: the canvas's markup mapping, read through a ref so callbacks never go stale ─
 
-  const scaleRef = useRef(viewTransform.scale);
-  const txRef = useRef(viewTransform.x);
-  const tyRef = useRef(viewTransform.y);
-  const axisRef = useRef(sectionAxis);
-  const rotRef = useRef(viewTransform.rotation ?? 0);
-  scaleRef.current = viewTransform.scale;
-  txRef.current = viewTransform.x;
-  tyRef.current = viewTransform.y;
-  axisRef.current = sectionAxis;
-  rotRef.current = viewTransform.rotation ?? 0;
-
-  /** Convert screen px to drawing coords. Uses refs so it never goes stale. */
-  const screenToDrawing = useCallback((screenX: number, screenY: number): Point2D => {
-    const axis = axisRef.current;
-    const scaleX = axis === 'side' ? -scaleRef.current : scaleRef.current;
-    const scaleY = axis !== 'down' ? -scaleRef.current : scaleRef.current;
-    // Undo the plan's display rotation first, so an annotation drawn on a
-    // turned plan is stored in TRUE drawing coordinates.
-    const rotation = axis === 'down' ? rotRef.current : 0;
-    let dx = screenX - txRef.current;
-    let dy = screenY - tyRef.current;
-    if (rotation !== 0) {
-      const c = Math.cos(-rotation);
-      const sn = Math.sin(-rotation);
-      const rx = dx * c - dy * sn;
-      const ry = dx * sn + dy * c;
-      dx = rx;
-      dy = ry;
-    }
-    return { x: dx / scaleX, y: dy / scaleY };
-  }, []); // stable — reads from refs
-
-  /** Convert drawing coords to screen px. */
-  const drawingToScreen = useCallback((pt: Point2D): { x: number; y: number } => {
-    const axis = axisRef.current;
-    const scaleX = axis === 'side' ? -scaleRef.current : scaleRef.current;
-    const scaleY = axis === 'down' ? scaleRef.current : -scaleRef.current;
-    const rotation = axis === 'down' ? rotRef.current : 0;
-    const sx = pt.x * scaleX;
-    const sy = pt.y * scaleY;
-    if (rotation === 0) {
-      return { x: sx + txRef.current, y: sy + tyRef.current };
-    }
-    const c = Math.cos(rotation);
-    const sn = Math.sin(rotation);
-    return {
-      x: sx * c - sy * sn + txRef.current,
-      y: sx * sn + sy * c + tyRef.current,
-    };
-  }, []); // stable
+  const mappingRef = useRef(mapping);
+  mappingRef.current = mapping;
+  const screenToDrawing = useCallback((x: number, y: number): Point2D => mappingRef.current.toDrawing({ x, y }), []);
+  const drawingToScreen = useCallback((pt: Point2D): Point2D => mappingRef.current.toScreen(pt), []);
 
   // ── Orthogonal constraint (shift held) ────────────────────────────────
 
@@ -204,7 +157,7 @@ export function useAnnotation2D({
 
   const findSnapPoint = useCallback((drawingCoord: Point2D): Point2D | null => {
     if (!drawing) return null;
-    const snapThreshold = 10 / scaleRef.current;
+    const snapThreshold = 10 / mappingRef.current.pxPerMetre;
     let bestSnap: Point2D | null = null;
     let bestDist = snapThreshold;
 
@@ -300,7 +253,7 @@ export function useAnnotation2D({
   const isNearFirstVertex = useCallback((drawingCoord: Point2D): boolean => {
     if (polygonArea2DPoints.length < 3) return false;
     const first = polygonArea2DPoints[0];
-    const threshold = CLOSE_POLYGON_THRESHOLD_PX / scaleRef.current;
+    const threshold = CLOSE_POLYGON_THRESHOLD_PX / mappingRef.current.pxPerMetre;
     const dx = drawingCoord.x - first.x;
     const dy = drawingCoord.y - first.y;
     return Math.sqrt(dx * dx + dy * dy) < threshold;
@@ -513,5 +466,3 @@ export function useAnnotation2D({
     isDraggingRef,
   };
 }
-
-export default useAnnotation2D;

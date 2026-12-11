@@ -11,7 +11,7 @@ import { toast } from '@/components/ui/toast';
 import { appliedGaussianUpAxis, gaussianCaptureFrame, gaussianUploadPlacement } from './gaussianCaptureFrame.js';
 import { openGaussianCaptureRows } from './gaussianWorker.js';
 import type { CaptureUpAxis } from './pointCloudFrame.js';
-import { getGlobalRenderer } from '../useBCF.js';
+import { getGlobalRenderer } from '@/lib/renderer-ref';
 
 /** `splats` issued `handle`; every call on the handle goes to that adapter alone. */
 /** `rows` is the capture's canonical row source (#9018); no copy of the rows is kept here. */
@@ -228,7 +228,7 @@ async function reanchorGaussianCapture(
   const splats = asset.splats;
   if (!splats.remove(asset.handle)) return null;
   const add = (matrix: readonly number[]) => splats.add({
-    rows: retained, placement: { matrix: gaussianUploadPlacement(matrix, capture.decodeOrigin) },
+    rows: retained, placement: { matrix: gaussianUploadPlacement(matrix, capture) },
     modelIndex: asset.handle.modelIndex, visible: current.visible,
   }, { qualification: 'internal-unqualified' });
   try {
@@ -304,7 +304,7 @@ export function reframeGaussianCapture(modelId: string, upAxis?: CaptureUpAxis):
       return true;
     }
     try {
-      if (!await asset.splats.setPlacement(capture.handle, { matrix: gaussianUploadPlacement(framed.placement, capture.decodeOrigin) })) return false;
+      if (!await asset.splats.setPlacement(capture.handle, { matrix: gaussianUploadPlacement(framed.placement, capture) })) return false;
     } catch (error) {
       if (upAxis === undefined || !(error instanceof Error) || error.name !== 'GaussianSplatError'
         || !('code' in error) || error.code !== 'anchor-extent') throw error;

@@ -17,6 +17,10 @@ A chart is a **dataset** plus a **spec**. The dataset has one row per thing bein
 
 Because a bucket keeps its element ids, the bidirectional link needs no support from the chart library: a click is `bucket → ids`, a 3D pick is `ids → buckets`. The headless half is the [`@ifc-lite/charts`](https://github.com/LTplus-AG/ifc-lite/tree/main/packages/charts) package, which the CLI and the PDF export share. Its public `Bucket.isOther?: true` flag identifies the synthetic top-N tail; consumers must use that flag instead of treating a literal category key such as `__other__` as synthetic.
 
+Applications can import the option builder and SVG renderer from `@ifc-lite/charts/render`
+when rendering is requested, while using the data utilities during startup.
+The render entry also exports `registerEChartsModules` for applications that initialize ECharts directly.
+
 ## Sources and scope
 
 | Source | One row per | Columns | A bucket selects |
@@ -29,7 +33,7 @@ Because a bucket keeps its element ids, the bidirectional link needs no support 
 | **Model compare** | recorded change row of a selected saved comparison | `State`, `What changed`, `IFC type`, `Revision` | recorded rows do not select the current model |
 | **Existing unbound Model compare charts** | diff entry of the latest live comparison | `State`, `What changed`, `IFC type`, `Revision` | the head-side entity (base-side for a deletion) |
 
-Date columns feed the `timeline` chart, which buckets per ISO week — topics created or closed per week, tasks starting per week. BCF dates are the only time axis: saved clash reports let separate charts show separate runs side by side, but there is no chart of clash counts over successive runs.
+Date columns feed the `timeline` chart, which buckets per ISO week — topics created or closed per week, tasks starting per week. BCF topics and schedule tasks are the only sources with dates: saved clash reports let separate charts show separate runs side by side, but there is no chart of clash counts over successive runs.
 
 The dashboard's **scope** applies to the elements source and decides which elements its rows cover: all loaded models, only what is visible right now (the same answer the Lists panel's "visible only" gives), or the basket.
 

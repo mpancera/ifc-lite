@@ -26,6 +26,7 @@
  */
 
 import type { GeometryProcessor, RtcFrame } from '@ifc-lite/geometry';
+import { isDedicatedWorkerScope, postWorkerMessage } from '../../workers/workerScope.js';
 import { sourceBytesFromTransferable, type IfcSourceTransfer } from '@ifc-lite/parser';
 import { buildParseReply, buildProfilesReply, buildSymbolicReply } from './reply.js';
 import {
@@ -118,7 +119,6 @@ function runSymbolicParse(
     collection.free();
   }
   if (debug) {
-    // eslint-disable-next-line no-console
     console.log(
       `[annotations] parsed ${source.byteLength} bytes → ${flat.polyOwner.length} polylines, `
       + `${flat.circleOwner.length} circles, ${flat.textOwner.length} texts, `
@@ -157,11 +157,12 @@ function runProfilesParse(processor: GeometryProcessor, source: Uint8Array): Fla
  *
  * Two jobs arriving in the same tick (a model with both grids and alignments)
  * would otherwise both `await processor.init()` concurrently. `IfcLiteBridge`
- * guards on a PER-INSTANCE flag and wasm-bindgen's `__wbg_init` guards on a
- * module-level `wasm` binding that is only assigned AFTER its await, so both
- * pass both guards and the ~3.9 MB module is instantiated twice — two
+ * guards on a PER-INSTANCE flag, and before wasm-bindgen 0.2.130 `__wbg_init`
+ * guarded on a module-level `wasm` binding assigned only AFTER its await, so
+ * both passed both guards and the ~3.9 MB module was instantiated twice — two
  * `WebAssembly.Memory`s in a worker whose entire purpose is to bound memory.
- * In the worker the module is always cold, so this is the normal path.
+ * 0.2.130 shares the in-flight init; the queue keeps the worker independent
+ * of that. In the worker the module is always cold, so this is the normal path.
  *
  * `runParse` is fully synchronous, so serialising costs nothing: the only
  * concurrency ever available here was the init overlap.
@@ -211,14 +212,14 @@ export async function handle(event: MessageEvent<OverlayParseRequest>): Promise<
       : kind === 'profiles'
         ? buildProfilesReply(id, runProfilesParse(processor, source))
         : buildParseReply(id, runLineParse(processor, kind, source, frame));
-    (self as unknown as Worker).postMessage(reply, transfer);
+    postWorkerMessage(reply, transfer);
   } catch (error) {
     const reply: OverlayParseResponse = {
       id,
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     };
-    (self as unknown as Worker).postMessage(reply);
+    postWorkerMessage(reply);
   } finally {
     // Frees the wasm-bindgen handle. The linear memory itself only goes
     // back to the OS when this worker is terminated, which the client does
@@ -233,15 +234,11 @@ export async function handle(event: MessageEvent<OverlayParseRequest>): Promise<
  * this module importable from a test (Node has no `self`) and off `window` if
  * it is ever pulled into a main-thread chunk.
  */
-const isWorkerScope =
-  typeof self !== 'undefined' &&
-  typeof (globalThis as { window?: unknown }).window === 'undefined' &&
-  typeof (self as unknown as Worker).postMessage === 'function';
-
-if (isWorkerScope) {
+if (isDedicatedWorkerScope()) {
   self.onmessage = (event: MessageEvent<OverlayParseRequest>) => {
-    // `handle` never rejects (it posts an error reply instead), but chain
-    // defensively so one bad job cannot poison the queue for later ones.
-    queue = queue.then(() => handle(event)).catch(() => undefined);
+    // Keep the queue usable if replying or releasing a WASM handle throws.
+    queue = queue.then(() => handle(event)).catch((error) => {
+      console.error('[overlay-parse worker] Failed to finish request:', error);
+    });
   };
 }

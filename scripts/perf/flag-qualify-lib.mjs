@@ -14,9 +14,9 @@ import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from
 import { join } from 'node:path';
 import { compareImages, decodePng, diffImage, encodePng } from './flag-qualify-pixels.mjs';
 
-/** Named flag sets beyond a single registry flag. */
+/** Named flag sets beyond a single registry flag. The draw stream is always on; this preset adds its arenas and HLOD. */
 export const FLAG_PRESETS = Object.freeze({
-  'drawStream-full': 'm6.stream=1,m6.arena=1,m6.hlod=1,__IFC_LITE_M6__={"stream":1,"arena":1,"hlod":1}',
+  'drawStream-full': 'm6.arena=1,m6.hlod=1',
 });
 
 /**
@@ -42,8 +42,8 @@ function parseGlobalValue(raw) {
 }
 
 /**
- * `"m6.stream=1,__IFC_LITE_M6__={\"arena\":1}"` (or a preset or registry flag id) ->
- * `{ name, params: { 'm6.stream': '1' }, globals: { __IFC_LITE_M6__: { arena: 1 } } }`.
+ * `"m6.arena=1,__IFC_LITE_HUGE=1"` (or a preset or registry flag id) ->
+ * `{ name, params: { 'm6.arena': '1' }, globals: { __IFC_LITE_HUGE: 1 } }`.
  * A `__IFC_LITE_*` name is a page global (its value parsed as JSON when it
  * parses); any other name is a URL query param. Commas inside a JSON value
  * are kept: an entry ends at the next `,name=`.
@@ -205,6 +205,9 @@ export function compareArms(off, on, { pixelMaxPct = 0.1, threshold = 8, readFil
   regress('first frame', off.load.firstFrameMs, on.load.firstFrameMs, ms, { ratio: 1.5, slack: 250 });
   regress('interactive', off.load.interactiveMs, on.load.interactiveMs, ms, { ratio: 1.5, slack: 500 });
   regress('GPU bytes', off.memory?.gpuBytes, on.memory?.gpuBytes, mib, { ratio: 1.1, slack: 8 * 2 ** 20 });
+  // Screen-sized attachments are not scene geometry, so they are reported beside it rather than gated with it.
+  const targets = [off.memory?.renderTargetBytes, on.memory?.renderTargetBytes];
+  if (targets.some(Number.isFinite)) add(small ? 'small-model' : 'load', `render targets ${diag}`, 'skip', `not gated: off ${mib(targets[0])} -> on ${mib(targets[1])}`);
   regress('JS heap', off.memory?.jsHeapMiB, on.memory?.jsHeapMiB, (v) => (Number.isFinite(v) ? `${v.toFixed(1)} MiB` : 'n/a'), { ratio: 1.15, slack: 32 });
   for (const [id, b] of Object.entries(on.steps ?? {})) {
     const a = off.steps?.[id];
