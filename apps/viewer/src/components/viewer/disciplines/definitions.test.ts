@@ -15,16 +15,19 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { WORKSPACE_PANELS } from '@/lib/panels/registry.js';
 import { FEATURE_SECTIONS } from '@/lib/features/catalog.js';
-import { DISCIPLINE_TABS, disciplineTab } from './definitions.js';
+import { resetFeaturesForTest } from '@/lib/features/index.js';
+import { FACHMODUL_IDS } from '@/fachmodule/katalog.js';
+import { DISCIPLINE_TABS, disciplineTab, visibleDisciplineTabs } from '@/fachmodule/index.js';
 
 const PANEL_IDS = new Set(WORKSPACE_PANELS.map((panel) => panel.id));
 
 describe('discipline tab definitions', () => {
-  it('has five tabs, each with at least one group of at least one item', () => {
+  it('has Data and one tab per discipline module, each with at least one group of at least one item', () => {
     assert.deepEqual(
       DISCIPLINE_TABS.map((tab) => tab.id),
-      ['data', 'architecture', 'fire', 'security', 'automation'],
+      ['data', 'architektur', 'innenausbau', 'brandschutzkonzept', 'brandmeldeanlage', 'sicherheitstechnik', 'automation'],
     );
+    assert.deepEqual(DISCIPLINE_TABS.slice(1).map((tab) => tab.id), [...FACHMODUL_IDS]);
     for (const tab of DISCIPLINE_TABS) {
       assert.ok(tab.groups.length > 0, `${tab.id} has no groups`);
       for (const group of tab.groups) {
@@ -63,7 +66,7 @@ describe('discipline tab definitions', () => {
   });
 
   it('gives every trade tab a Role group built from the role catalogue', () => {
-    for (const id of ['fire', 'security', 'automation'] as const) {
+    for (const id of ['brandmeldeanlage', 'sicherheitstechnik', 'automation'] as const) {
       const tab = disciplineTab(id);
       assert.ok(tab, `${id} tab missing`);
       const role = tab.groups[0];
@@ -76,7 +79,27 @@ describe('discipline tab definitions', () => {
   it('resolves base tab ids to no discipline tab', () => {
     assert.equal(disciplineTab('home'), null);
     assert.equal(disciplineTab('author'), null);
-    assert.equal(disciplineTab('fire')?.label, 'Fire');
+    assert.equal(disciplineTab('brandmeldeanlage')?.label, 'Brandmeldeanlage');
+  });
+
+  it('shows a module only when the deployment switches it on, and Data always', () => {
+    resetFeaturesForTest({ default: 'none', enable: ['modul.brandschutzkonzept', 'modul.innenausbau'] });
+    try {
+      assert.deepEqual(visibleDisciplineTabs().map((tab) => tab.id), ['data', 'innenausbau', 'brandschutzkonzept']);
+      assert.equal(disciplineTab('brandmeldeanlage'), null);
+      assert.equal(disciplineTab('innenausbau')?.label, 'Innenausbau');
+    } finally {
+      resetFeaturesForTest();
+    }
+    resetFeaturesForTest({ default: 'all', disable: ['modul.automation'] });
+    try {
+      assert.deepEqual(
+        visibleDisciplineTabs().map((tab) => tab.id),
+        ['data', 'architektur', 'innenausbau', 'brandschutzkonzept', 'brandmeldeanlage', 'sicherheitstechnik'],
+      );
+    } finally {
+      resetFeaturesForTest();
+    }
   });
 
   it('keeps the feature catalogue pointing at groups and items that exist', () => {

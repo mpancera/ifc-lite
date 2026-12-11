@@ -40,6 +40,7 @@ import { buildExportCommands } from '@/components/viewer/commandPaletteExports';
 import { availableRibbonTabs } from '@/components/viewer/ribbon/ribbon-tabs';
 import { FEATURE_CATALOGUE, type FeatureId } from './catalogue';
 import { linkIconFont } from './icon-font';
+import { visibleDisciplineTabs } from '@/fachmodule';
 import { featuresAskedForTest, resetFeaturesForTest } from './index';
 import { TOOL_FEATURE, isToolAvailable } from './tools';
 import { KEY_COMMANDS } from '@/lib/commands/keyboard-commands';
@@ -100,6 +101,8 @@ function runGatedSurfaces(): void {
   welcomeCard();
   render(<WelcomeFooterChips tourAvailable />);
   linkIconFont(document.implementation.createHTMLDocument('font'));
+  // fork: fachmodule — the ribbon asks once per discipline module.
+  visibleDisciplineTabs();
 }
 
 afterEach(() => {

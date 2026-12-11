@@ -28,7 +28,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { DISCIPLINE_TABS, type DisciplineItem } from './definitions';
+import type { DisciplineItem } from './definitions';
+import { visibleDisciplineTabs } from '@/fachmodule';
 import { DisciplineItemButton, type DisciplineItemState } from './DisciplineItemButton';
 
 function MenuRow({ item, state }: { item: DisciplineItem; state: DisciplineItemState }) {
@@ -82,7 +83,7 @@ export function DisciplinesMenu() {
         <TooltipContent>Disciplines — Data, Architecture, Fire, Security, Automation</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className="w-52">
-        {DISCIPLINE_TABS.map((tab) => (
+        {visibleDisciplineTabs().map((tab) => (
           <DropdownMenuSub key={tab.id}>
             <DropdownMenuSubTrigger title={tab.intro}>{tab.label}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="w-60">
